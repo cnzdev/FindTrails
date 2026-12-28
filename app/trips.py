@@ -1746,7 +1746,7 @@ def _pick_default_variant(variants, rules, preferred=None):
     cap = rules.max_elevation_gain_m
     def within(v):
         return cap is None or v.elevation_gain_m <= cap + 1.0
-    for name in (preferred, "most_mapped", "balanced", "least_climb", "shortest"):
+    for name in (preferred, "most_mapped", "balanced", "least_paved", "least_climb", "shortest"):
         v = next((x for x in ok if x.profile == name), None)
         if v is not None and (within(v) or name == preferred):
             return v

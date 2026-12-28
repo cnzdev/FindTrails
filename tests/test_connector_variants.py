@@ -216,9 +216,9 @@ def test_default_selects_most_mapped_when_distinct():
 
 
 def test_frontend_variant_colors_chips_legend():
-    for color in ("#c084fc", "#38bdf8", "#4ade80", "#fbbf24"):
+    for color in ("#c084fc", "#38bdf8", "#4ade80", "#fbbf24", "#2dd4bf"):
         assert color in JS and color in HTML
-    for label in ("Balanced", "Shortest", "Least climb", "Most mapped"):
+    for label in ("Balanced", "Shortest", "Least climb", "Most mapped", "Prefer trails"):
         assert label in JS and label in HTML
     # All variants drawn; selected thicker/brighter, unselected translucent.
     assert '"line-color": ["get", "color"]' in JS
@@ -401,4 +401,37 @@ def test_street_grazing_trailhead_not_listed_as_used_trail():
     names = [u["name"] for u in res.used_trails]
     assert "#8A - Quartz Ridge Trail" not in names
     assert "Quartz Ridge" not in res.summary
+
+
+def test_prefer_trails_detours_onto_dirt_trail_over_flat_paved_street():
+    """Prefer trails (least_paved) should detour onto a dirt mountain trail over
+    a flat paved residential street, while Balanced takes the flatter street."""
+    # Direct flat residential street START -> END at elevation 400 m;
+    # slightly longer dirt trail arcs north over a small 45 m hill.
+    osm = (
+        _way(1, [START, (33.500, -111.990), END], "residential")
+        + _way(2, [START, (33.5055, -111.995), (33.5055, -111.985), END], "path")
+    )
+    # Name the dirt trail so we also verify attribution!
+    osm[-1]["tags"]["name"] = "Quartz Ridge Trail"
+
+    def _hill_dem(lat, lon):
+        # Smooth ~18% grade climbing +120 m onto the north ridge trail
+        return 400.0 + 120.0 * max(0.0, min(1.0, (lat - 33.500) / 0.0055))
+
+    vs = {
+        v.profile: v
+        for v in solve_connector_variants_on_data(
+            START, END, ConnectorRules(), dem_sampler=_hill_dem, osm_elements=osm
+        )
+    }
+    assert "least_paved" in vs
+    bal = vs["balanced"]
+    pt = vs["least_paved"]
+    assert bal.status == "ok" and pt.status == "ok"
+    assert pt.profile_label == "Prefer trails"
+    # Balanced takes the flat residential street; Prefer trails climbs onto Quartz Ridge Trail!
+    assert "Quartz Ridge Trail" not in [u["name"] for u in bal.used_trails]
+    assert "Quartz Ridge Trail" in [u["name"] for u in pt.used_trails]
+    assert "dirt trail" in pt.summary
     assert "deduped" in JS
