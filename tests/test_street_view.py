@@ -1,5 +1,7 @@
 """Explore/My Trails right-click menu: Street View link-out."""
-import pathlib, re, subprocess
+import pathlib
+import re
+import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 APP_JS = (ROOT / "app/static/app.js").read_text()

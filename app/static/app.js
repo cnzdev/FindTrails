@@ -14668,6 +14668,23 @@ function _formatConnectorStatsHtml(conn) {
   return `<div class="trip-connector-stats">📏 ${distMi} mi (${distM.toLocaleString()} m) • ↗ ${gainFt.toLocaleString()} ft (${gainM} m) • ↘ ${lossFt.toLocaleString()} ft (${lossM} m)${gradePart}</div>`;
 }
 
+function _connectorUsedTrailsHtml(conn, legIdx) {
+  const used = Array.isArray(conn?.used_trails) ? conn.used_trails : [];
+  if (!used.length) return "";
+  const items = used.map((ut, idx) => {
+    const distTxt = ut.distance_km != null ? ` (${fmtDist(ut.distance_km)})` : "";
+    const kindLabel = ut.kind === "library" ? "My Trails" : ut.kind === "explore" ? "Area Trail" : "OSM Trail";
+    const swapBtn = ut.in_trip
+      ? `<span class="connector-trail-inplan" title="Already in your selected plan trails">✓ In Plan</span>`
+      : `<button type="button" class="connector-trail-swap" data-trip-action="swap-connector-trail" data-leg="${Number(legIdx)}" data-trail-idx="${idx}" title="Swap in the real ${escapeHtml(ut.name)} GPX at this slot (auto-trimmed to overlap; trails will re-number)">⇄ Swap In</button>`;
+    return `<span class="connector-trail-pill">
+      <button type="button" class="connector-trail-link" data-trip-action="focus-connector-trail" data-leg="${Number(legIdx)}" data-trail-idx="${idx}" title="Highlight &amp; view ${escapeHtml(ut.name)} (${kindLabel}) on the map">🥾 ${escapeHtml(ut.name)}<span class="muted">${escapeHtml(distTxt)}</span></button>
+      ${swapBtn}
+    </span>`;
+  }).join(`<span class="muted small" aria-hidden="true">→</span>`);
+  return `<div class="connector-used-trails"><span class="connector-used-label">Trails used:</span> ${items}</div>`;
+}
+
 function _tripConnectorLegHtml(trip, conn, legIdx, legLabel = "") {
   const fromName = trip.trails?.[legIdx]?.name || `Trail #${legIdx + 1}`;
   const toName = trip.trails?.[legIdx + 1]?.name || `Trail #${legIdx + 2}`;
@@ -14676,6 +14693,7 @@ function _tripConnectorLegHtml(trip, conn, legIdx, legLabel = "") {
   const isSel = tripsState.selectedConnectorLeg === Number(legIdx);
   const icon = conn.status === "ok" ? "🔗" : conn.status === "exceeds_cap" ? "🚗" : "⚠";
   const statsHtml = _formatConnectorStatsHtml(conn);
+  const usedTrailsHtml = _connectorUsedTrailsHtml(conn, legIdx);
   const warnTxt = Array.isArray(conn.warnings) && conn.warnings.length
     ? `<div class="muted small" style="margin-top:2px;">ℹ ${escapeHtml(conn.warnings.join(" • "))}</div>`
     : "";
@@ -14710,6 +14728,7 @@ function _tripConnectorLegHtml(trip, conn, legIdx, legLabel = "") {
         <span class="muted small">(${escapeHtml(fromName)} → ${escapeHtml(toName)})</span>
         ${statsHtml}
         <div class="muted small">${escapeHtml(conn.summary || "")}</div>
+        ${usedTrailsHtml}
         ${chips}
         ${warnTxt}
       </div>
@@ -16102,16 +16121,134 @@ function _focusTripConnector(legIdx, { fit = true, popupLngLat = null, clickedVa
       : `<div class="popup-actions" style="margin-top:7px;">
            <button class="btn btn-sm btn-danger-ghost" type="button" data-trip-action="delete-connector" data-leg="${Number(legIdx)}">✕ Dismiss</button>
          </div>`;
-    tripsState.mapPopup = new maplibregl.Popup({ maxWidth: "330px" })
+    tripsState.mapPopup = new maplibregl.Popup({ maxWidth: "350px" })
       .setLngLat(targetLngLat)
       .setHTML(`
         <div class="popup-title">${icon} ${escapeHtml(legTag)} Connector${variantHeader}</div>
         <div class="popup-loc">${escapeHtml(fromName)} → ${escapeHtml(toName)}</div>
         ${_formatConnectorStatsHtml(conn)}
         <div class="popup-stats" style="margin-top:3px;">${escapeHtml(clickedVariant?.summary || conn.summary || "")}</div>
+        ${_connectorUsedTrailsHtml(conn, legIdx)}
         ${selectVariantBtn}
         ${popupBtns}`)
       .addTo(tripsState.map);
+  }
+}
+
+function _focusConnectorUsedTrail(legIdx, trailIdx) {
+  const trip = tripsState.current;
+  if (!trip) return;
+  const conn = (trip.connectors || []).find((c) => Number(c.leg_index) === Number(legIdx));
+  const ut = conn?.used_trails?.[Number(trailIdx)];
+  if (!ut) return;
+
+  if (ut.in_trip && ut.trail_id != null) {
+    const existing = (trip.trails || []).find((m) => Number(m.id) === Number(ut.trail_id));
+    if (existing) {
+      _focusTripTrail(existing.id);
+      return;
+    }
+  }
+  if (ut.kind === "explore" && ut.cache_key) {
+    const cand = (tripsState.areaCandidates || []).find((c) => c.cache_key === ut.cache_key);
+    if (cand) {
+      _focusAreaCandidate(ut.cache_key);
+      return;
+    }
+  }
+  if (!tripsState.map || !tripsState.mapLoaded) return;
+
+  const focusFeats = [];
+  const b = new maplibregl.LngLatBounds();
+  let popupPt = null;
+  if (Array.isArray(ut.coordinates) && ut.coordinates.length >= 2) {
+    focusFeats.push({
+      type: "Feature",
+      geometry: { type: "LineString", coordinates: ut.coordinates },
+      properties: { color: "#22c55e" },
+    });
+    for (const pt of ut.coordinates) {
+      if (Array.isArray(pt) && pt.length >= 2) b.extend([Number(pt[0]), Number(pt[1])]);
+    }
+    const mid = ut.coordinates[Math.floor(ut.coordinates.length / 2)];
+    popupPt = { lng: Number(mid[0]), lat: Number(mid[1]) };
+  } else if (ut.entry_lon != null && ut.exit_lon != null) {
+    const p1 = [Number(ut.entry_lon), Number(ut.entry_lat)];
+    const p2 = [Number(ut.exit_lon), Number(ut.exit_lat)];
+    focusFeats.push({
+      type: "Feature",
+      geometry: { type: "LineString", coordinates: [p1, p2] },
+      properties: { color: "#22c55e" },
+    });
+    b.extend(p1);
+    b.extend(p2);
+    popupPt = { lng: (p1[0] + p2[0]) / 2, lat: (p1[1] + p2[1]) / 2 };
+  }
+  if (Array.isArray(ut.bbox) && ut.bbox.length === 4) {
+    b.extend([Number(ut.bbox[0]), Number(ut.bbox[1])]);
+    b.extend([Number(ut.bbox[2]), Number(ut.bbox[3])]);
+  }
+  if (popupPt) {
+    focusFeats.push({
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [popupPt.lng, popupPt.lat] },
+      properties: { color: "#22c55e" },
+    });
+  }
+  tripsState.map.getSource("trip-connector-focus")?.setData({ type: "FeatureCollection", features: focusFeats });
+  if (!b.isEmpty()) {
+    tripsState.map.fitBounds(b, { padding: 72, maxZoom: 16.0, duration: motionDuration(500) });
+  }
+  if (popupPt) {
+    if (tripsState.mapPopup) { try { tripsState.mapPopup.remove(); } catch {} }
+    const srcLabel = ut.kind === "library" ? "In your My Trails library" : ut.kind === "explore" ? "Area trail (auto-downloads GPX)" : "Mapped OpenStreetMap trail";
+    const swapHtml = ut.in_trip
+      ? `<button class="btn btn-sm" type="button" disabled>✓ Already in Plan</button>`
+      : `<button class="btn btn-sm btn-primary" type="button" data-trip-action="swap-connector-trail" data-leg="${Number(legIdx)}" data-trail-idx="${Number(trailIdx)}">⇄ Swap In Real Trail</button>`;
+    tripsState.mapPopup = new maplibregl.Popup({ maxWidth: "320px" })
+      .setLngLat(popupPt)
+      .setHTML(`
+        <div class="popup-title">🥾 ${escapeHtml(ut.name)}</div>
+        <div class="popup-loc">${escapeHtml(srcLabel)} • ${fmtDist(ut.distance_km)} along connector</div>
+        <div class="popup-actions" style="margin-top:7px;display:flex;gap:6px;flex-wrap:wrap;">
+          ${swapHtml}
+        </div>`)
+      .addTo(tripsState.map);
+  }
+}
+
+async function _swapConnectorUsedTrail(legIdx, trailIdx, btnEl = null) {
+  const trip = tripsState.current;
+  if (!trip) return;
+  const conn = (trip.connectors || []).find((c) => Number(c.leg_index) === Number(legIdx));
+  const ut = conn?.used_trails?.[Number(trailIdx)];
+  if (!ut) return;
+  if (btnEl && !_setBtnBusy(btnEl, true, "Swapping…")) return;
+  try {
+    const res = await api(`/api/trips/${trip.id}/connectors/${Number(legIdx)}/swap-trail`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        trail_index: Number(trailIdx),
+        name: ut.name || "",
+        trail_id: ut.trail_id ?? null,
+        cache_key: ut.cache_key || "",
+      }),
+    });
+    if (tripsState.mapPopup) { try { tripsState.mapPopup.remove(); } catch {} tripsState.mapPopup = null; }
+    tripsState.current = res.trip;
+    tripsState.selectedConnectorLeg = null;
+    if (res.trail?.id) tripsState.selectedTrailId = Number(res.trail.id);
+    await refreshLibrary();
+    loadTripMemberships();
+    renderTripDetail(false);
+    const seqNum = Number(res.inserted_position ?? (Number(legIdx) + 1)) + 1;
+    const sliceNote = res.is_trimmed ? " (trimmed to overlap)" : "";
+    toast(`Swapped in "${res.trail?.name || ut.name}" as #${seqNum}${sliceNote} — re-run Find Connecting Paths for any remaining gaps`);
+  } catch (err) {
+    toast(`Could not swap in trail: ${err.message || err}`, "err");
+  } finally {
+    if (btnEl) _setBtnBusy(btnEl, false);
   }
 }
 
@@ -18045,6 +18182,10 @@ document.addEventListener("click", (e) => {
     _renderTripReversalBanner();
   } else if (action === "select-connector-variant") {
     _selectConnectorVariant(Number(el.dataset.leg), el.dataset.profile || "");
+  } else if (action === "focus-connector-trail") {
+    _focusConnectorUsedTrail(Number(el.dataset.leg), Number(el.dataset.trailIdx));
+  } else if (action === "swap-connector-trail") {
+    _swapConnectorUsedTrail(Number(el.dataset.leg), Number(el.dataset.trailIdx), el);
   } else if (action === "focus-connector") {
     const legIdx = Number(el.dataset.leg);
     if (Number.isFinite(legIdx)) _focusTripConnector(legIdx);

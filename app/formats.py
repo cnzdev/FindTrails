@@ -88,7 +88,7 @@ def _build_gpx(
             trk.segments.append(seg)
     for route_name, route_pts in routes:
         rte = gpxpy.gpx.GPXRoute(name=route_name or name)
-        for lat, lon, ele, when, hr in route_pts:
+        for lat, lon, ele, when, _hr in route_pts:
             rte.points.append(
                 gpxpy.gpx.GPXRoutePoint(latitude=lat, longitude=lon, elevation=ele, time=when)
             )

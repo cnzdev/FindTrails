@@ -259,6 +259,7 @@ def init_db() -> None:
             ("search_cell_m", "REAL"),
             ("search_rows", "INTEGER"),
             ("search_cols", "INTEGER"),
+            ("used_trails_json", "TEXT NOT NULL DEFAULT '[]'"),
         ):
             if col_name not in tc_cols:
                 conn.execute(f"ALTER TABLE trip_connectors ADD COLUMN {col_name} {col_ddl}")
@@ -280,6 +281,7 @@ def init_db() -> None:
                 on_network_pct REAL NOT NULL DEFAULT 0,
                 summary TEXT NOT NULL DEFAULT '',
                 warnings_json TEXT NOT NULL DEFAULT '[]',
+                used_trails_json TEXT NOT NULL DEFAULT '[]',
                 geojson TEXT NOT NULL DEFAULT '',
                 deduped_into TEXT NOT NULL DEFAULT '',
                 selected INTEGER NOT NULL DEFAULT 0,
@@ -288,17 +290,24 @@ def init_db() -> None:
             )
             """
         )
+        tcv_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(trip_connector_variants)").fetchall()
+        }
+        if "used_trails_json" not in tcv_cols:
+            conn.execute(
+                "ALTER TABLE trip_connector_variants ADD COLUMN used_trails_json TEXT NOT NULL DEFAULT '[]'"
+            )
         # Backfill legacy single-route legs as the Balanced selected variant.
         conn.execute(
             """
             INSERT OR IGNORE INTO trip_connector_variants (
                 trip_id, leg_index, profile, status, distance_km,
                 elevation_gain_m, elevation_loss_m, max_grade_pct,
-                on_network_pct, summary, warnings_json, geojson,
+                on_network_pct, summary, warnings_json, used_trails_json, geojson,
                 deduped_into, selected, updated_at)
             SELECT trip_id, leg_index, 'balanced', status, distance_km,
                    elevation_gain_m, elevation_loss_m, max_grade_pct,
-                   on_network_pct, summary, warnings_json, geojson,
+                   on_network_pct, summary, warnings_json, used_trails_json, geojson,
                    '', 1, updated_at FROM trip_connectors
             """
         )

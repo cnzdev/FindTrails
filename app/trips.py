@@ -32,11 +32,12 @@ from app.database import (
     get_db,
     get_discovered_trail_by_key,
     get_existing_source_keys_for,
+    get_trail_by_id,
     get_trail_by_source,
     list_trails_in_bbox,
     query_discovered_in_bbox,
 )
-from app.geometry import simplify_geojson, tolerance_for_zoom
+from app.geometry import simplify_geojson
 from app.gpx_utils import (
     detect_trail_activity,
     elevation_gain_loss,
@@ -563,6 +564,37 @@ def get_trip(trip_id: int, include_geojson: bool = False) -> dict[str, Any] | No
     trip["total_distance_km"] = round(eff_dist_sum, 3)
     trip["total_elevation_gain_m"] = round(eff_gain_sum, 1)
 
+    trip_trail_ids = {int(m["id"]) for m in trails}
+    trip_trail_norms = {" ".join(str(m.get("name") or "").strip().lower().split()) for m in trails}
+    trail_norm_by_id = {
+        int(m["id"]): " ".join(str(m.get("name") or "").strip().lower().split()) for m in trails
+    }
+
+    def _parse_used_trails(raw_json: Any, from_id: int | None, to_id: int | None) -> list[dict[str, Any]]:
+        try:
+            items = json.loads(raw_json or "[]")
+        except (TypeError, ValueError):
+            items = []
+        if not isinstance(items, list):
+            return []
+        end_ids = {x for x in (from_id, to_id) if x is not None}
+        end_norms = {trail_norm_by_id.get(x, "") for x in end_ids} - {""}
+        cleaned: list[dict[str, Any]] = []
+        for ut in items:
+            if not isinstance(ut, dict) or not ut.get("name"):
+                continue
+            ut_tid = ut.get("trail_id")
+            ut_norm = " ".join(str(ut.get("name") or "").strip().lower().split())
+            if (ut_tid is not None and int(ut_tid) in end_ids) or (ut_norm and ut_norm in end_norms):
+                continue
+            item = dict(ut)
+            item["in_trip"] = bool(
+                (ut_tid is not None and int(ut_tid) in trip_trail_ids)
+                or (ut_norm and ut_norm in trip_trail_norms)
+            )
+            cleaned.append(item)
+        return cleaned
+
     connectors: list[dict[str, Any]] = []
     conn_dist_sum = 0.0
     conn_gain_sum = 0.0
@@ -572,6 +604,9 @@ def get_trip(trip_id: int, include_geojson: bool = False) -> dict[str, Any] | No
             cd["warnings"] = json.loads(cd.pop("warnings_json", "[]") or "[]")
         except (TypeError, ValueError):
             cd["warnings"] = []
+        from_tid = int(cd["from_trail_id"]) if cd.get("from_trail_id") is not None else None
+        to_tid = int(cd["to_trail_id"]) if cd.get("to_trail_id") is not None else None
+        cd["used_trails"] = _parse_used_trails(cd.pop("used_trails_json", "[]"), from_tid, to_tid)
         raw_cgeo = cd.get("geojson") or ""
         if include_geojson and raw_cgeo:
             try:
@@ -598,6 +633,9 @@ def get_trip(trip_id: int, include_geojson: bool = False) -> dict[str, Any] | No
                 vd["warnings"] = json.loads(vd.pop("warnings_json", "[]") or "[]")
             except (TypeError, ValueError):
                 vd["warnings"] = []
+            vd["used_trails"] = _parse_used_trails(
+                vd.pop("used_trails_json", "[]"), from_tid, to_tid
+            )
             vd["profile_label"] = str(
                 CONNECTOR_PROFILES.get(vd["profile"], {}).get("label") or vd["profile"])
             vd["selected"] = bool(vd.get("selected"))
@@ -1448,13 +1486,32 @@ def reverse_trip_connector(trip_id: int, leg_index: int) -> dict[str, Any] | Non
         else:
             summary = f"{summary} • Reversed" if summary else "Reversed"
 
+        def _reverse_used_trails_json(raw_ut: Any) -> str:
+            try:
+                items = json.loads(raw_ut or "[]")
+            except (TypeError, ValueError):
+                return "[]"
+            if not isinstance(items, list) or not items:
+                return "[]"
+            rev_items = []
+            for ut in reversed(items):
+                if not isinstance(ut, dict):
+                    continue
+                d = dict(ut)
+                if "entry_lat" in d and "exit_lat" in d:
+                    d["entry_lat"], d["exit_lat"] = d["exit_lat"], d["entry_lat"]
+                    d["entry_lon"], d["exit_lon"] = d["exit_lon"], d["entry_lon"]
+                rev_items.append(d)
+            return json.dumps(rev_items, separators=(",", ":"))
+
         now = _now()
+        rev_ut_json = _reverse_used_trails_json(row["used_trails_json"] if "used_trails_json" in row.keys() else "[]")
         conn.execute(
             """
             UPDATE trip_connectors
             SET from_trail_id = ?, to_trail_id = ?,
                 elevation_gain_m = ?, elevation_loss_m = ?,
-                summary = ?, geojson = ?, updated_at = ?
+                summary = ?, used_trails_json = ?, geojson = ?, updated_at = ?
             WHERE trip_id = ? AND leg_index = ?
             """,
             (
@@ -1463,6 +1520,7 @@ def reverse_trip_connector(trip_id: int, leg_index: int) -> dict[str, Any] | Non
                 new_gain,
                 new_loss,
                 summary,
+                rev_ut_json,
                 json.dumps(geo, separators=(",", ":")),
                 now,
                 trip_id,
@@ -1470,7 +1528,7 @@ def reverse_trip_connector(trip_id: int, leg_index: int) -> dict[str, Any] | Non
             ),
         )
         var_rows = conn.execute(
-            "SELECT profile, status, elevation_gain_m, elevation_loss_m, summary, geojson"
+            "SELECT profile, status, elevation_gain_m, elevation_loss_m, summary, used_trails_json, geojson"
             " FROM trip_connector_variants WHERE trip_id = ? AND leg_index = ?",
             (trip_id, int(leg_index)),
         ).fetchall()
@@ -1494,17 +1552,19 @@ def reverse_trip_connector(trip_id: int, leg_index: int) -> dict[str, Any] | Non
                 vsum = vsum.replace(" • Reversed", "")
             else:
                 vsum = f"{vsum} • Reversed" if vsum else "Reversed"
+            vrev_ut = _reverse_used_trails_json(vr["used_trails_json"] if "used_trails_json" in vr.keys() else "[]")
             conn.execute(
                 """
                 UPDATE trip_connector_variants
                 SET elevation_gain_m = ?, elevation_loss_m = ?,
-                    summary = ?, geojson = ?
+                    summary = ?, used_trails_json = ?, geojson = ?
                 WHERE trip_id = ? AND leg_index = ? AND profile = ?
                 """,
                 (
                     vgain,
                     vloss,
                     vsum,
+                    vrev_ut,
                     json.dumps(vgeo, separators=(",", ":")),
                     trip_id,
                     int(leg_index),
@@ -1737,12 +1797,13 @@ async def generate_trip_connectors(
                     """INSERT INTO trip_connector_variants (
                         trip_id, leg_index, profile, status, distance_km,
                         elevation_gain_m, elevation_loss_m, max_grade_pct,
-                        on_network_pct, summary, warnings_json, geojson,
+                        on_network_pct, summary, warnings_json, used_trails_json, geojson,
                         deduped_into, selected, updated_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (trip_id, leg_idx, v.profile, v.status, v.distance_km,
                      v.elevation_gain_m, v.elevation_loss_m, v.max_grade_pct,
                      v.on_network_pct, v.summary, json.dumps(v.warnings),
+                     json.dumps(v.used_trails or [], separators=(",", ":")),
                      json.dumps(geo, separators=(",", ":")) if geo else "",
                      v.deduped_into or "", 1 if v is selected else 0, now))
             res = selected
@@ -1751,13 +1812,14 @@ async def generate_trip_connectors(
                 """INSERT INTO trip_connectors (
                     trip_id, leg_index, from_trail_id, to_trail_id, status,
                     distance_km, elevation_gain_m, elevation_loss_m, max_grade_pct,
-                    on_network_pct, summary, warnings_json, geojson,
+                    on_network_pct, summary, warnings_json, used_trails_json, geojson,
                     search_south, search_north, search_west, search_east,
                     search_cell_m, search_rows, search_cols, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (trip_id, leg_idx, from_id, to_id, res.status, res.distance_km,
                  res.elevation_gain_m, res.elevation_loss_m, res.max_grade_pct,
                  res.on_network_pct, res.summary, json.dumps(res.warnings),
+                 json.dumps(res.used_trails or [], separators=(",", ":")),
                  json.dumps(geo, separators=(",", ":")) if geo else "",
                  (res.search_corridor or {}).get("south"),
                  (res.search_corridor or {}).get("north"),
@@ -1796,14 +1858,225 @@ def select_connector_variant(trip_id: int, leg_index: int, profile: str):
             """UPDATE trip_connectors SET status = ?, distance_km = ?,
                    elevation_gain_m = ?, elevation_loss_m = ?, max_grade_pct = ?,
                    on_network_pct = ?, summary = ?, warnings_json = ?,
-                   geojson = ?, updated_at = ?
+                   used_trails_json = ?, geojson = ?, updated_at = ?
                WHERE trip_id = ? AND leg_index = ?""",
             (var["status"], var["distance_km"], var["elevation_gain_m"],
              var["elevation_loss_m"], var["max_grade_pct"], var["on_network_pct"],
-             var["summary"], var["warnings_json"], var["geojson"], now,
-             trip_id, leg_index))
+             var["summary"], var["warnings_json"], var["used_trails_json"],
+             var["geojson"], now, trip_id, leg_index))
         conn.execute("UPDATE trips SET updated_at = ? WHERE id = ?", (now, trip_id))
     return get_trip(trip_id, include_geojson=True)
+
+
+async def swap_connector_trail(
+    trip_id: int,
+    leg_index: int,
+    *,
+    trail_index: int | None = None,
+    name: str = "",
+    trail_id: int | None = None,
+    cache_key: str = "",
+) -> dict[str, Any] | None:
+    """One-click swap in a real named trail used by a connector leg.
+
+    Resolves/materializes the real trail into My Trails (library GPX, Explore
+    cache GPX, or OSM trail GPX), auto-slices & orients it to the connector's
+    entry/exit overlap when partial, inserts it into the plan right between
+    Trail #leg_index and Trail #(leg_index + 1) (re-numbering trails), removes
+    the replaced connector leg, and shifts any later connectors cleanly.
+    """
+    from app.geocoder import sanitize_fs_name
+    from app.organizer import ingest_gpx_bytes
+
+    trip = get_trip(trip_id, include_geojson=True)
+    if not trip:
+        return None
+    leg = int(leg_index)
+    conn_item = next((c for c in trip["connectors"] if int(c["leg_index"]) == leg), None)
+    if not conn_item:
+        raise ValueError("Connector leg not found")
+    used_trails = conn_item.get("used_trails") or []
+    if not used_trails:
+        raise ValueError("This connector has no named trail segments to swap in")
+
+    ut: dict[str, Any] | None = None
+    if trail_index is not None and 0 <= int(trail_index) < len(used_trails):
+        ut = used_trails[int(trail_index)]
+    if ut is None and trail_id is not None:
+        ut = next((u for u in used_trails if u.get("trail_id") == int(trail_id)), None)
+    if ut is None and cache_key:
+        ut = next((u for u in used_trails if u.get("cache_key") == cache_key), None)
+    if ut is None and name:
+        want = " ".join(name.strip().lower().split())
+        ut = next(
+            (u for u in used_trails if " ".join(str(u.get("name") or "").strip().lower().split()) == want),
+            None,
+        )
+    if ut is None:
+        raise ValueError("Named trail segment not found on this connector")
+
+    real_trail_id: int | None = None
+    ut_kind = str(ut.get("kind") or "osm")
+    ut_name = str(ut.get("name") or "Trail").strip()
+
+    if ut_kind == "library" and ut.get("trail_id") is not None:
+        existing = get_trail_by_id(int(ut["trail_id"]), include_geojson=True)
+        if existing:
+            real_trail_id = int(existing["id"])
+    elif ut_kind == "explore" and ut.get("cache_key"):
+        real_trail_id = await materialize_discovered_trail(str(ut["cache_key"]))
+
+    if real_trail_id is None:
+        # Materialize an OSM named trail into a real GPX in My Trails.
+        osm_coords = ut.get("coordinates") or []
+        if len(osm_coords) < 2:
+            # Fall back to connector's sub-segment between entry and exit if OSM coords absent.
+            cgeo = conn_item.get("geojson") or {}
+            osm_coords = cgeo.get("coordinates") or []
+        if len(osm_coords) < 2:
+            raise ValueError(f'No trail geometry available to import "{ut_name}"')
+
+        clean_name = sanitize_fs_name(ut_name, "Trail").strip()[:110] or "Trail"
+        gpx = gpxpy.gpx.GPX()
+        gpx.creator = "FindTrails"
+        gpx.name = clean_name
+        trk = gpxpy.gpx.GPXTrack(name=clean_name)
+        gpx.tracks.append(trk)
+        seg = gpxpy.gpx.GPXTrackSegment()
+        for pt in osm_coords:
+            if not isinstance(pt, (list, tuple)) or len(pt) < 2:
+                continue
+            ele = float(pt[2]) if len(pt) >= 3 and pt[2] is not None else None
+            seg.points.append(
+                gpxpy.gpx.GPXTrackPoint(latitude=float(pt[1]), longitude=float(pt[0]), elevation=ele)
+            )
+        if len(seg.points) < 2:
+            raise ValueError(f'"{ut_name}" has too few valid coordinates to import')
+        trk.segments.append(seg)
+        settings = load_settings()
+        ingest = ingest_gpx_bytes(
+            data=gpx.to_xml().encode("utf-8"),
+            original_filename=f"{clean_name}.gpx",
+            source="osm",
+            source_id=None,
+            source_url=None,
+            override_name=clean_name,
+            allow_spatial_duplicate=True,
+            settings=settings,
+        )
+        if not ingest.trail or not ingest.trail.get("id"):
+            raise ValueError(ingest.message or f'Could not import "{ut_name}" into My Trails')
+        real_trail_id = int(ingest.trail["id"])
+
+    real_row = get_trail_by_id(real_trail_id, include_geojson=True)
+    if not real_row:
+        raise ValueError("Resolved trail could not be loaded from library")
+
+    # Compute optional partial slice & direction from connector entry/exit overlap.
+    trim_start_idx: int | None = None
+    trim_end_idx: int | None = None
+    reversed_flag = False
+    raw_geo = real_row.get("geojson")
+    pts = _flatten_geojson_coords(raw_geo)
+    if (
+        len(pts) >= 3
+        and ut.get("entry_lat") is not None
+        and ut.get("entry_lon") is not None
+        and ut.get("exit_lat") is not None
+        and ut.get("exit_lon") is not None
+    ):
+        e_lat, e_lon = float(ut["entry_lat"]), float(ut["entry_lon"])
+        x_lat, x_lon = float(ut["exit_lat"]), float(ut["exit_lon"])
+        i_entry = min(range(len(pts)), key=lambda i: haversine_m(e_lat, e_lon, pts[i][1], pts[i][0]))
+        i_exit = min(range(len(pts)), key=lambda i: haversine_m(x_lat, x_lon, pts[i][1], pts[i][0]))
+        if i_entry != i_exit:
+            reversed_flag = i_entry > i_exit
+            lo, hi = min(i_entry, i_exit), max(i_entry, i_exit)
+            coverage = (hi - lo) / max(1, len(pts) - 1)
+            if hi - lo >= 1 and coverage < 0.90:
+                trim_start_idx, trim_end_idx = lo, hi
+
+    now = _now()
+    insert_pos = leg + 1
+    with get_db() as conn:
+        if not conn.execute("SELECT 1 FROM trips WHERE id = ?", (trip_id,)).fetchone():
+            return None
+        members = conn.execute(
+            "SELECT trail_id, position FROM trip_trails WHERE trip_id = ? ORDER BY position ASC, trail_id ASC",
+            (trip_id,),
+        ).fetchall()
+        ordered_ids = [int(r["trail_id"]) for r in members]
+        if real_trail_id in ordered_ids:
+            raise ValueError(f'"{real_row["name"]}" is already in this plan')
+
+        clamped_pos = max(0, min(len(ordered_ids), insert_pos))
+        ordered_ids.insert(clamped_pos, real_trail_id)
+        conn.execute(
+            """INSERT INTO trip_trails
+               (trip_id, trail_id, position, reversed, trim_start_idx, trim_end_idx)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (
+                trip_id,
+                real_trail_id,
+                clamped_pos,
+                1 if reversed_flag else 0,
+                trim_start_idx,
+                trim_end_idx,
+            ),
+        )
+        for pos, tid in enumerate(ordered_ids):
+            conn.execute(
+                "UPDATE trip_trails SET position = ? WHERE trip_id = ? AND trail_id = ?",
+                (pos, trip_id, tid),
+            )
+
+        conn.execute(
+            "DELETE FROM trip_connectors WHERE trip_id = ? AND leg_index = ?",
+            (trip_id, leg),
+        )
+        conn.execute(
+            "DELETE FROM trip_connector_variants WHERE trip_id = ? AND leg_index = ?",
+            (trip_id, leg),
+        )
+        later_legs = [
+            int(r["leg_index"])
+            for r in conn.execute(
+                "SELECT leg_index FROM trip_connectors WHERE trip_id = ? AND leg_index > ? ORDER BY leg_index DESC",
+                (trip_id, leg),
+            ).fetchall()
+        ]
+        for old_leg in later_legs:
+            conn.execute(
+                "UPDATE trip_connectors SET leg_index = ? WHERE trip_id = ? AND leg_index = ?",
+                (old_leg + 1, trip_id, old_leg),
+            )
+        later_var_legs = [
+            int(r["leg_index"])
+            for r in conn.execute(
+                "SELECT DISTINCT leg_index FROM trip_connector_variants WHERE trip_id = ? AND leg_index > ? ORDER BY leg_index DESC",
+                (trip_id, leg),
+            ).fetchall()
+        ]
+        for old_leg in later_var_legs:
+            conn.execute(
+                "UPDATE trip_connector_variants SET leg_index = ? WHERE trip_id = ? AND leg_index = ?",
+                (old_leg + 1, trip_id, old_leg),
+            )
+        conn.execute("UPDATE trips SET updated_at = ? WHERE id = ?", (now, trip_id))
+
+    trail_summary = {
+        "id": int(real_row["id"]),
+        "name": str(real_row["name"]),
+        "source": str(real_row.get("source") or ""),
+        "distance_km": float(real_row.get("distance_km") or 0.0),
+    }
+    return {
+        "trip": get_trip(trip_id, include_geojson=True),
+        "trail": trail_summary,
+        "inserted_position": clamped_pos,
+        "is_trimmed": bool(trim_start_idx is not None or trim_end_idx is not None),
+        "reversed": reversed_flag,
+    }
 
 
 # ---------------------------------------------------------- Full-Res GPX Slicing & Super-Set GPX

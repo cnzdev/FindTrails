@@ -236,5 +236,143 @@ def test_frontend_variant_colors_chips_legend():
     assert "_sortConnectorVariants(" in JS
     assert "on_network_pct" in JS.split("function _sortConnectorVariants", 1)[1].split("}", 1)[0]
     assert HTML.index("Most mapped") < HTML.index("Balanced")
+    # Named trail links & one-click real trail swap UI.
+    assert "_connectorUsedTrailsHtml" in JS
+    assert "focus-connector-trail" in JS
+    assert "swap-connector-trail" in JS
+    assert "/swap-trail`" in JS
     assert "profile_label" in JS
+
+
+def test_named_trail_segments_summary_and_one_click_swap(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.connector import ConnectorResult
+    from app.main import app
+
+    db, trips, trip = _setup_trip(tmp_path, monkeypatch)
+    # 1. Verify solver extracts named OSM trails into summary + used_trails.
+    named_osm = (
+        [
+            {"type": "node", "id": 10, "lat": START[0], "lon": START[1]},
+            {"type": "node", "id": 11, "lat": 33.504, "lon": -111.995},
+            {"type": "node", "id": 12, "lat": 33.504, "lon": -111.985},
+            {"type": "node", "id": 13, "lat": END[0], "lon": END[1]},
+            {
+                "type": "way",
+                "id": 100,
+                "nodes": [10, 11, 12, 13],
+                "tags": {"highway": "path", "name": "Quartz Ridge Trail"},
+            },
+        ]
+    )
+    res = solve_connector_on_data(
+        START, END, ConnectorRules(), dem_sampler=lambda _lat, _lon: 400.0, osm_elements=named_osm
+    )
+    assert res.status == "ok"
+    assert "via Quartz Ridge Trail" in res.summary
+    assert len(res.used_trails) == 1
+    ut0 = res.used_trails[0]
+    assert ut0["name"] == "Quartz Ridge Trail"
+    assert ut0["kind"] == "osm"
+    assert ut0["distance_km"] > 0.5
+    assert len(ut0["coordinates"]) >= 2
+
+    # 2. Verify end-to-end swap-trail endpoint inserts real trail, re-numbers plan, and removes replaced connector.
+    # Add a 3rd trail Gamma so we can verify leg 1 shifts cleanly to leg 2 after swapping into leg 0.
+    gamma_path = tmp_path / "gamma.gpx"
+    gamma_path.write_text(
+        '<gpx version="1.1"><trk><name>Gamma</name><trkseg>'
+        '<trkpt lat="33.500" lon="-111.960"><ele>400</ele></trkpt>'
+        '<trkpt lat="33.500" lon="-111.950"><ele>410</ele></trkpt>'
+        "</trkseg></trk></gpx>",
+        encoding="utf-8",
+    )
+    gamma = db.insert_trail({
+        "name": "Gamma", "filename": gamma_path.name, "file_path": str(gamma_path),
+        "country": "USA", "state": "Arizona", "source": "file",
+        "source_id": "gamma", "source_url": None, "sha256": "gamma",
+        "distance_km": 1.0, "elevation_gain_m": 10.0,
+        "elevation_loss_m": 10.0, "route_type": "One-Way",
+        "difficulty": "", "activities": ["Hiking"], "gpx_date": "",
+        "min_lat": 33.500, "max_lat": 33.500, "min_lon": -111.960, "max_lon": -111.950,
+        "center_lat": 33.500, "center_lon": -111.955,
+        "start_lat": 33.500, "start_lon": -111.960,
+        "end_lat": 33.500, "end_lon": -111.950, "point_count": 2,
+        "geojson": json.dumps({"type": "LineString", "coordinates": [[-111.960, 33.500], [-111.950, 33.500]]}),
+    })
+    trips.add_trails_to_trip(trip["id"], [gamma["id"]])
+
+    async def _fake_named_variants(start, end, rules):
+        return [
+            ConnectorResult(
+                status="ok",
+                coordinates=[[start[1], start[0], 400.0], [end[1], end[0], 405.0]],
+                distance_km=1.4,
+                elevation_gain_m=5.0,
+                elevation_loss_m=0.0,
+                max_grade_pct=3.0,
+                on_network_pct=100.0,
+                summary="0.87 mi • follows mapped paths • via Quartz Ridge Trail",
+                used_trails=[{
+                    "name": "Quartz Ridge Trail",
+                    "kind": "osm",
+                    "trail_id": None,
+                    "cache_key": None,
+                    "distance_km": 1.2,
+                    "entry_lat": start[0],
+                    "entry_lon": start[1],
+                    "exit_lat": end[0],
+                    "exit_lon": end[1],
+                    "bbox": [min(start[1], end[1]), min(start[0], end[0]), max(start[1], end[1]), max(start[0], end[0])],
+                    "coordinates": [
+                        [start[1] - 0.005, start[0]],
+                        [start[1], start[0]],
+                        [0.5 * (start[1] + end[1]), 33.504],
+                        [end[1], end[0]],
+                        [end[1] + 0.005, end[0]],
+                    ],
+                }],
+                profile="most_mapped",
+                profile_label="Most mapped",
+            )
+        ]
+
+    monkeypatch.setattr(trips, "compute_connector_variants", _fake_named_variants)
+    import app.gpx_health as gpx_health
+    import app.organizer as organizer
+    from app.config import AppSettings
+
+    tok = "test-swap-token-1234567890"
+    trails_dir = tmp_path / "trails"
+    trails_dir.mkdir(parents=True, exist_ok=True)
+    settings = AppSettings(trails_dir=str(trails_dir))
+    monkeypatch.setenv("FINDTRAILS_API_TOKEN", tok)
+    monkeypatch.setattr("app.config.load_settings", lambda: settings)
+    monkeypatch.setattr("app.trips.load_settings", lambda: settings)
+    monkeypatch.setattr("app.main.load_settings", lambda: settings)
+    monkeypatch.setattr(gpx_health.gpx_health_checker, "schedule_check", lambda **_kw: None)
+    monkeypatch.setattr(organizer, "enrich_gpx_elevation_detailed", lambda data: (data, False, 0, 0))
+    hdr = {"Authorization": f"Bearer {tok}"}
+    client = TestClient(app, base_url="http://127.0.0.1")
+
+    gen = client.post(f"/api/trips/{trip['id']}/connectors/generate", headers=hdr, json={})
+    assert gen.status_code == 200
+    gconn0 = gen.json()["trip"]["connectors"][0]
+    assert gconn0["used_trails"][0]["name"] == "Quartz Ridge Trail"
+
+    swap = client.post(
+        f"/api/trips/{trip['id']}/connectors/0/swap-trail",
+        headers=hdr,
+        json={"trail_index": 0},
+    )
+    assert swap.status_code == 200, swap.text
+    sbody = swap.json()
+    assert sbody["trail"]["name"] == "Quartz Ridge Trail"
+    assert sbody["inserted_position"] == 1
+    assert sbody["is_trimmed"] is True
+    names_after = [m["name"] for m in sbody["trip"]["trails"]]
+    assert names_after == ["Alpha", "Quartz Ridge Trail", "Beta", "Gamma"]
+    # Leg 0 removed; leg 1 shifted cleanly to leg 2!
+    assert [c["leg_index"] for c in sbody["trip"]["connectors"]] == [2]
     assert "deduped" in JS

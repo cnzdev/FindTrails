@@ -222,6 +222,7 @@ class ConnectorResult:
     on_network_pct: float = 0.0
     summary: str = ""
     warnings: list[str] = field(default_factory=list)
+    used_trails: list[dict[str, Any]] = field(default_factory=list)
     # Actual padded search-corridor bounds/grid the A* searched, or None
     # when no search ran (direct junction / over distance cap).
     search_corridor: dict[str, Any] | None = None
@@ -532,6 +533,10 @@ class _CorridorGrid:
         self.cost_mult = array("f", [1.0]) * size
         self.barrier = bytearray(size)
         self.is_network = bytearray(size)
+        self.trail_ref = array("i", [-1]) * size
+        self.trail_catalog: list[dict[str, Any]] = []
+        self._trail_by_key: dict[tuple[str, Any], int] = {}
+        self._trail_by_norm: dict[str, int] = {}
 
     def latlon_to_rc(self, lat: float, lon: float) -> tuple[int, int]:
         r = int(round((lat - self.south) / self.dlat)) if self.dlat > 0 else 0
@@ -705,11 +710,268 @@ def _is_grade_separated(tags: dict[str, Any]) -> bool:
     return False
 
 
+def _norm_trail_name(name: str) -> str:
+    return " ".join(str(name or "").strip().lower().split())
+
+
+_OSM_TRAIL_HIGHWAYS = frozenset({"path", "track", "bridleway", "footway", "cycleway", "steps"})
+_IGNORED_TRAIL_NAMES = frozenset(
+    {"sidewalk", "crosswalk", "walkway", "driveway", "alley", "parking", "unnamed", "unnamed trail"}
+)
+
+
+def _extract_osm_trail_name(tags: dict[str, Any]) -> str:
+    hw = str(tags.get("highway") or "").strip().lower()
+    raw_name = str(tags.get("name") or "").strip()
+    if hw in _OSM_TRAIL_HIGHWAYS:
+        if raw_name and _norm_trail_name(raw_name) not in _IGNORED_TRAIL_NAMES:
+            return raw_name
+        ref = str(tags.get("ref") or "").strip()
+        if ref and hw in ("path", "track", "bridleway"):
+            return ref if "trail" in ref.lower() else f"Trail {ref}"
+        return ""
+    if hw in ("unclassified", "service") and raw_name and "trail" in raw_name.lower():
+        if _norm_trail_name(raw_name) not in _IGNORED_TRAIL_NAMES:
+            return raw_name
+    return ""
+
+
+def _register_named_trail(
+    grid: _CorridorGrid,
+    *,
+    name: str,
+    kind: str,
+    points: list[tuple[float, float]],
+    trail_id: int | None = None,
+    cache_key: str | None = None,
+) -> int:
+    clean_name = str(name or "").strip()
+    norm = _norm_trail_name(clean_name)
+    if not clean_name or norm in _IGNORED_TRAIL_NAMES:
+        return -1
+
+    # Prefer linking OSM ways onto a matching library or explore trail of the same name.
+    if kind == "osm" and norm in grid._trail_by_norm:
+        existing_idx = grid._trail_by_norm[norm]
+        existing = grid.trail_catalog[existing_idx]
+        if existing["kind"] in ("library", "explore"):
+            return existing_idx
+
+    key_val: Any = trail_id if kind == "library" else (cache_key if kind == "explore" else norm)
+    key = (kind, key_val)
+    if key in grid._trail_by_key:
+        idx = grid._trail_by_key[key]
+        if kind == "osm" and len(points) >= 2:
+            grid.trail_catalog[idx]["segments"].append(points)
+        return idx
+
+    idx = len(grid.trail_catalog)
+    entry: dict[str, Any] = {
+        "name": clean_name,
+        "norm_name": norm,
+        "kind": kind,
+        "trail_id": int(trail_id) if trail_id is not None else None,
+        "cache_key": str(cache_key) if cache_key else None,
+        "segments": [points] if len(points) >= 2 else [],
+    }
+    grid.trail_catalog.append(entry)
+    grid._trail_by_key[key] = idx
+    # Higher-priority kinds (library > explore > osm) win norm-name lookup.
+    prev_idx = grid._trail_by_norm.get(norm)
+    prio = {"library": 3, "explore": 2, "osm": 1}
+    if prev_idx is None or prio.get(kind, 0) >= prio.get(grid.trail_catalog[prev_idx]["kind"], 0):
+        grid._trail_by_norm[norm] = idx
+    return idx
+
+
+def _mark_trail_ref(grid: _CorridorGrid, idx: int, trail_idx: int) -> None:
+    if trail_idx < 0:
+        return
+    cur = grid.trail_ref[idx]
+    if cur < 0:
+        grid.trail_ref[idx] = trail_idx
+        return
+    # Higher priority (library > explore > osm) overwrites lower priority.
+    prio = {"library": 3, "explore": 2, "osm": 1}
+    if prio.get(grid.trail_catalog[trail_idx]["kind"], 0) >= prio.get(
+        grid.trail_catalog[cur]["kind"], 0
+    ):
+        grid.trail_ref[idx] = trail_idx
+
+
+def _stitch_trail_segments(segments: list[list[tuple[float, float]]]) -> list[list[float]]:
+    """Order OSM way segments end-to-end into one continuous [[lon, lat], ...] line."""
+    valid = [list(seg) for seg in segments if len(seg) >= 2]
+    if not valid:
+        return []
+    chain = valid.pop(0)
+    while valid:
+        best_i = -1
+        best_d = 1e9
+        best_mode = "end_fwd"
+        h_lat, h_lon = chain[0]
+        t_lat, t_lon = chain[-1]
+        for i, seg in enumerate(valid):
+            d_tf = haversine_m(t_lat, t_lon, seg[0][0], seg[0][1])
+            if d_tf < best_d:
+                best_d, best_i, best_mode = d_tf, i, "end_fwd"
+            d_tr = haversine_m(t_lat, t_lon, seg[-1][0], seg[-1][1])
+            if d_tr < best_d:
+                best_d, best_i, best_mode = d_tr, i, "end_rev"
+            d_hf = haversine_m(h_lat, h_lon, seg[-1][0], seg[-1][1])
+            if d_hf < best_d:
+                best_d, best_i, best_mode = d_hf, i, "start_fwd"
+            d_hr = haversine_m(h_lat, h_lon, seg[0][0], seg[0][1])
+            if d_hr < best_d:
+                best_d, best_i, best_mode = d_hr, i, "start_rev"
+        seg = valid.pop(best_i)
+        if best_d > 350.0:
+            # Too far to merge — keep longer piece so we don't draw straight jump lines.
+            if len(seg) > len(chain):
+                chain = seg
+            continue
+        if best_mode == "end_fwd":
+            chain.extend(seg[1:] if best_d < 5.0 else seg)
+        elif best_mode == "end_rev":
+            rev = list(reversed(seg))
+            chain.extend(rev[1:] if best_d < 5.0 else rev)
+        elif best_mode == "start_fwd":
+            chain = (seg[:-1] if best_d < 5.0 else seg) + chain
+        else:
+            rev = list(reversed(seg))
+            chain = (rev[:-1] if best_d < 5.0 else rev) + chain
+
+    # Cap stored OSM coordinates to <= 240 vertices so JSON stays compact.
+    if len(chain) > 240:
+        step = max(1, len(chain) // 240)
+        sampled = chain[::step]
+        if sampled[-1] != chain[-1]:
+            sampled.append(chain[-1])
+        chain = sampled
+    return [[round(lon, 6), round(lat, 6)] for lat, lon in chain]
+
+
+def _lookup_trail_ref_at_latlon(grid: _CorridorGrid, lat: float, lon: float) -> int:
+    r, c = grid.latlon_to_rc(lat, lon)
+    idx = r * grid.cols + c
+    tref = grid.trail_ref[idx]
+    if tref >= 0:
+        return tref
+    if grid.is_network[idx]:
+        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            nr, nc = r + dr, c + dc
+            if 0 <= nr < grid.rows and 0 <= nc < grid.cols:
+                nt = grid.trail_ref[nr * grid.cols + nc]
+                if nt >= 0:
+                    return nt
+    return -1
+
+
+def _extract_used_trails(
+    grid: _CorridorGrid, pts: list[tuple[float, float, float, bool]], total_dist_m: float
+) -> list[dict[str, Any]]:
+    if not grid.trail_catalog or len(pts) < 2:
+        return []
+    # Build per-segment trail attribution along the smoothed route.
+    raw_runs: list[dict[str, Any]] = []
+    for i in range(1, len(pts)):
+        plat, plon = pts[i - 1][0], pts[i - 1][1]
+        lat, lon = pts[i][0], pts[i][1]
+        seg_d = haversine_m(plat, plon, lat, lon)
+        if seg_d <= 0.1:
+            continue
+        mid_lat = 0.5 * (plat + lat)
+        mid_lon = 0.5 * (plon + lon)
+        tref = _lookup_trail_ref_at_latlon(grid, mid_lat, mid_lon)
+        if tref < 0:
+            tref = _lookup_trail_ref_at_latlon(grid, lat, lon)
+        if tref < 0:
+            tref = _lookup_trail_ref_at_latlon(grid, plat, plon)
+        if raw_runs and raw_runs[-1]["tref"] == tref:
+            raw_runs[-1]["dist_m"] += seg_d
+            raw_runs[-1]["exit"] = (lat, lon)
+        else:
+            raw_runs.append(
+                {
+                    "tref": tref,
+                    "dist_m": seg_d,
+                    "entry": (plat, plon),
+                    "exit": (lat, lon),
+                }
+            )
+
+    # Merge tiny <= 55m gaps between two runs of the same named trail.
+    merged: list[dict[str, Any]] = []
+    for run in raw_runs:
+        if (
+            len(merged) >= 2
+            and run["tref"] >= 0
+            and merged[-1]["tref"] < 0
+            and merged[-1]["dist_m"] <= 55.0
+            and merged[-2]["tref"] == run["tref"]
+        ):
+            gap_d = merged.pop()["dist_m"]
+            merged[-1]["dist_m"] += gap_d + run["dist_m"]
+            merged[-1]["exit"] = run["exit"]
+        elif merged and merged[-1]["tref"] == run["tref"]:
+            merged[-1]["dist_m"] += run["dist_m"]
+            merged[-1]["exit"] = run["exit"]
+        else:
+            merged.append(run)
+
+    min_run_m = min(40.0, max(15.0, total_dist_m * 0.2))
+    out: list[dict[str, Any]] = []
+    seen_norm_idx: dict[str, int] = {}
+    for run in merged:
+        tref = run["tref"]
+        if tref < 0 or run["dist_m"] < min_run_m:
+            continue
+        cat = grid.trail_catalog[tref]
+        norm = cat["norm_name"]
+        # If the connector leaves and later re-enters the same named trail, combine into one entry.
+        if norm in seen_norm_idx:
+            prev = out[seen_norm_idx[norm]]
+            prev["distance_km"] = round(prev["distance_km"] + run["dist_m"] / 1000.0, 3)
+            prev["exit_lat"] = round(run["exit"][0], 6)
+            prev["exit_lon"] = round(run["exit"][1], 6)
+            continue
+
+        all_pts = [p for seg in cat.get("segments") or [] for p in seg]
+        if all_pts:
+            min_lat = min(p[0] for p in all_pts)
+            max_lat = max(p[0] for p in all_pts)
+            min_lon = min(p[1] for p in all_pts)
+            max_lon = max(p[1] for p in all_pts)
+        else:
+            min_lat = min(run["entry"][0], run["exit"][0])
+            max_lat = max(run["entry"][0], run["exit"][0])
+            min_lon = min(run["entry"][1], run["exit"][1])
+            max_lon = max(run["entry"][1], run["exit"][1])
+
+        item: dict[str, Any] = {
+            "name": cat["name"],
+            "kind": cat["kind"],
+            "trail_id": cat["trail_id"],
+            "cache_key": cat["cache_key"],
+            "distance_km": round(run["dist_m"] / 1000.0, 3),
+            "entry_lat": round(run["entry"][0], 6),
+            "entry_lon": round(run["entry"][1], 6),
+            "exit_lat": round(run["exit"][0], 6),
+            "exit_lon": round(run["exit"][1], 6),
+            "bbox": [round(min_lon, 6), round(min_lat, 6), round(max_lon, 6), round(max_lat, 6)],
+        }
+        if cat["kind"] == "osm":
+            item["coordinates"] = _stitch_trail_segments(cat.get("segments") or [])
+        seen_norm_idx[norm] = len(out)
+        out.append(item)
+    return out
+
+
 def _rasterize_vectors(
     grid: _CorridorGrid,
     rules: ConnectorRules,
     osm_elements: list[dict[str, Any]] | None,
-    cached_polylines: list[list[tuple[float, float]]] | None,
+    cached_polylines: list[Any] | None,
 ) -> None:
     nodes: dict[int, tuple[float, float]] = {}
     ways: list[tuple[dict[str, Any], list[tuple[float, float]], list[int]]] = []
@@ -811,18 +1073,40 @@ def _rasterize_vectors(
     # grid bleed (on a ~25m cell a backyard wall beside a public sidewalk or trail
     # must not erase the public way), while still NEVER carving hard physical
     # barriers (freeways, rivers/canals, lakes) without a bridge/tunnel/ford.
-    soft_public_carve = (BARRIER_PRIVATE, BARRIER_CLIFF_WALL)
     if rules.activity != "ohv":
-        for poly in cached_polylines or []:
-            if len(poly) >= 2:
-                _burn_polyline(
+        for item in cached_polylines or []:
+            if isinstance(item, dict):
+                poly = item.get("points") or []
+                tref = _register_named_trail(
                     grid,
-                    poly,
-                    four_connected=False,
-                    fn=lambda idx: _mark_network(grid, idx, 0.14, carve_barriers=(BARRIER_PRIVATE, BARRIER_CLIFF_WALL, BARRIER_STREAM, BARRIER_MAJOR_ROAD)),
+                    name=str(item.get("name") or ""),
+                    kind=str(item.get("kind") or "explore"),
+                    points=poly,
+                    trail_id=item.get("trail_id"),
+                    cache_key=item.get("cache_key"),
                 )
+            else:
+                poly = item
+                tref = -1
+            if len(poly) >= 2:
+                def _burn_cached(idx: int, tr: int = tref) -> None:
+                    _mark_network(
+                        grid,
+                        idx,
+                        0.14,
+                        carve_barriers=(
+                            BARRIER_PRIVATE,
+                            BARRIER_CLIFF_WALL,
+                            BARRIER_STREAM,
+                            BARRIER_MAJOR_ROAD,
+                        ),
+                    )
+                    if tr >= 0:
+                        _mark_trail_ref(grid, idx, tr)
 
-    grade_separated_ways: list[tuple[list[tuple[float, float]], float]] = []
+                _burn_polyline(grid, poly, four_connected=False, fn=_burn_cached)
+
+    grade_separated_ways: list[tuple[list[tuple[float, float]], float, int]] = []
     ford_ways: list[list[tuple[float, float]]] = []
     major_road_intersections: list[tuple[float, float]] = []
 
@@ -830,9 +1114,15 @@ def _rasterize_vectors(
         legal, mult = _way_legal_and_cost(tags, rules)
         if not legal:
             continue
+        osm_trail_name = _extract_osm_trail_name(tags)
+        osm_tref = (
+            _register_named_trail(grid, name=osm_trail_name, kind="osm", points=pts)
+            if osm_trail_name
+            else -1
+        )
         is_ford = str(tags.get("ford") or "").lower() not in ("", "no", "false")
         if _is_grade_separated(tags):
-            grade_separated_ways.append((pts, mult))
+            grade_separated_ways.append((pts, mult, osm_tref))
         elif is_ford and rules.water_crossing == "allow_fords":
             ford_ways.append(pts)
         else:
@@ -849,12 +1139,14 @@ def _rasterize_vectors(
             elif rules.water_crossing == "allow_fords":
                 carve.append(BARRIER_STREAM)
             carve = tuple(carve)
-            _burn_polyline(
-                grid,
-                pts,
-                four_connected=True,
-                fn=lambda idx, m=mult, cv=carve: _mark_network(grid, idx, m, carve_barriers=cv),
-            )
+            def _burn_osm_way(
+                idx: int, m: float = mult, cv: tuple[int, ...] = carve, tr: int = osm_tref
+            ) -> None:
+                _mark_network(grid, idx, m, carve_barriers=cv)
+                if tr >= 0:
+                    _mark_trail_ref(grid, idx, tr)
+
+            _burn_polyline(grid, pts, four_connected=True, fn=_burn_osm_way)
             # Record true OSM street/sidewalk/trail intersections with major roads so
             # users can legally cross at intersections without walking along the highway.
             if major_road_node_ids:
@@ -872,15 +1164,15 @@ def _rasterize_vectors(
         BARRIER_PRIVATE,
         BARRIER_CLIFF_WALL,
     )
-    for pts, mult in grade_separated_ways:
-        _burn_polyline(
-            grid,
-            pts,
-            four_connected=True,
-            fn=lambda idx, m=mult: _mark_network(
+    for pts, mult, osm_tref in grade_separated_ways:
+        def _burn_bridge(idx: int, m: float = mult, tr: int = osm_tref) -> None:
+            _mark_network(
                 grid, idx, min(m, 0.22), carve_barriers=carvable_bridge, clear_neighbors=True
-            ),
-        )
+            )
+            if tr >= 0:
+                _mark_trail_ref(grid, idx, tr)
+
+        _burn_polyline(grid, pts, four_connected=True, fn=_burn_bridge)
 
     for lat, lon in major_road_intersections:
         r, c = grid.latlon_to_rc_unclamped(lat, lon)
@@ -1324,7 +1616,13 @@ def _result_from_path(grid, raw_path, start, end, rules, warnings, corridor, pro
     if on_net_pct >= 96.0: mix = "follows mapped paths/tracks/roads"
     elif on_net_pct <= 4.0: mix = "100% off-trail 3D terrain contour"
     else: mix = f"{round(on_net_pct)}% mapped path/road • {round(off_pct)}% off-trail 3D terrain"
-    summary = f"{dist_m * M_TO_MILES:.2f} mi • {mix} • ↗ {round(gain_m * 3.28084)} ft • max {max_grade_seen:.0f}% grade"
+    used_trails = _extract_used_trails(grid, pts, dist_m)
+    via_part = ""
+    if used_trails:
+        names = [ut["name"] for ut in used_trails]
+        shown = " → ".join(names[:3]) + (f" (+{len(names) - 3})" if len(names) > 3 else "")
+        via_part = f" • via {shown}"
+    summary = f"{dist_m * M_TO_MILES:.2f} mi • {mix}{via_part} • ↗ {round(gain_m * 3.28084)} ft • max {max_grade_seen:.0f}% grade"
     warn = list(warnings)
     if rules.max_elevation_gain_m is not None and gain_m > rules.max_elevation_gain_m + 1.0:
         warn.append(f"Exceeds your climb cap (+{round(gain_m * 3.28084)} ft > +{round(rules.max_elevation_gain_m * 3.28084)} ft).")
@@ -1332,7 +1630,8 @@ def _result_from_path(grid, raw_path, start, end, rules, warnings, corridor, pro
         status="ok", coordinates=coords, distance_km=round(dist_m / 1000.0, 3),
         elevation_gain_m=round(gain_m, 1), elevation_loss_m=round(loss_m, 1),
         max_grade_pct=round(max_grade_seen, 1), on_network_pct=on_net_pct,
-        summary=summary, warnings=warn, search_corridor=corridor,
+        summary=summary, warnings=warn, used_trails=used_trails,
+        search_corridor=corridor,
         profile=profile, profile_label=str(CONNECTOR_PROFILES[profile]["label"]),
     )
 
@@ -1647,30 +1946,50 @@ async def fetch_corridor_osm_elements(
 
 def _collect_cached_corridor_polylines(
     south: float, north: float, west: float, east: float
-) -> list[list[tuple[float, float]]]:
+) -> list[dict[str, Any]]:
     from app.database import list_trails_in_bbox, query_discovered_in_bbox
 
-    polylines: list[list[tuple[float, float]]] = []
-    rows = list(list_trails_in_bbox(south, north, west, east)) + list(
-        query_discovered_in_bbox(south, north, west, east)
-    )
-    for row in rows:
-        raw_geo = row.get("geojson")
-        if not raw_geo:
-            continue
-        try:
-            geom = json.loads(raw_geo) if isinstance(raw_geo, str) else raw_geo
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(geom, dict):
-            continue
-        gtype = geom.get("type")
-        coords = geom.get("coordinates") or []
-        lines = [coords] if gtype == "LineString" else (coords if gtype == "MultiLineString" else [])
-        for line in lines:
-            pts = [(float(pt[1]), float(pt[0])) for pt in line if isinstance(pt, (list, tuple)) and len(pt) >= 2]
-            if len(pts) >= 2:
-                polylines.append(pts)
+    polylines: list[dict[str, Any]] = []
+    lib_rows = list(list_trails_in_bbox(south, north, west, east))
+    disc_rows = list(query_discovered_in_bbox(south, north, west, east))
+
+    def _emit_rows(rows: list[dict[str, Any]], kind: str) -> None:
+        for row in rows:
+            # Skip previously generated connector GPXs so they don't impersonate real trails.
+            if kind == "library" and str(row.get("source") or "").lower() == "connector":
+                continue
+            raw_geo = row.get("geojson")
+            if not raw_geo:
+                continue
+            try:
+                geom = json.loads(raw_geo) if isinstance(raw_geo, str) else raw_geo
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(geom, dict):
+                continue
+            gtype = geom.get("type")
+            coords = geom.get("coordinates") or []
+            lines = [coords] if gtype == "LineString" else (coords if gtype == "MultiLineString" else [])
+            for line in lines:
+                pts = [
+                    (float(pt[1]), float(pt[0]))
+                    for pt in line
+                    if isinstance(pt, (list, tuple)) and len(pt) >= 2
+                ]
+                if len(pts) >= 2:
+                    polylines.append(
+                        {
+                            "name": str(row.get("name") or ""),
+                            "kind": kind,
+                            "trail_id": int(row["id"]) if kind == "library" and row.get("id") is not None else None,
+                            "cache_key": str(row["cache_key"]) if kind == "explore" and row.get("cache_key") else None,
+                            "points": pts,
+                        }
+                    )
+
+    # Register library trails first so they have highest priority when matching OSM ways by name.
+    _emit_rows(lib_rows, "library")
+    _emit_rows(disc_rows, "explore")
     return polylines
 
 

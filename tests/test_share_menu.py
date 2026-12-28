@@ -107,7 +107,8 @@ def test_stage_dedupe_caps_and_cleanup(env, monkeypatch):
     # Cleanup: expired dirs go, fresh stay.
     old = share.stage_share_files([("old.gpx", b"x")])
     old_dir = env / "shares" / old["share_id"]
-    import os, time
+    import os
+    import time
     past = time.time() - share.SHARE_TTL_S - 10
     os.utime(old_dir, (past, past))
     removed = share.cleanup_staged_shares()

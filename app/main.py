@@ -3386,6 +3386,13 @@ class TripConnectorSelectRequest(BaseModel):
     profile: str = Field(max_length=32)
 
 
+class TripConnectorSwapTrailRequest(BaseModel):
+    trail_index: int | None = None
+    name: str = ""
+    trail_id: int | None = None
+    cache_key: str = ""
+
+
 class TripSaveCombinedRequest(BaseModel):
     new_name: str | None = Field(default=None, max_length=160)
     mode: str = Field(default="update", pattern="^(update|as_new)$")
@@ -3679,6 +3686,29 @@ def api_select_trip_connector_variant(
     if not trip:
         raise HTTPException(status_code=404, detail="Trip not found")
     return {"trip": _format_trip_response(trip)}
+
+
+@app.post("/api/trips/{trip_id}/connectors/{leg_index}/swap-trail")
+async def api_swap_trip_connector_trail(
+    trip_id: int, leg_index: int, req: TripConnectorSwapTrailRequest
+) -> dict[str, Any]:
+    from app.trips import swap_connector_trail
+
+    try:
+        result = await swap_connector_trail(
+            trip_id,
+            leg_index,
+            trail_index=req.trail_index,
+            name=req.name,
+            trail_id=req.trail_id,
+            cache_key=req.cache_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not result:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    result["trip"] = _format_trip_response(result["trip"])
+    return result
 
 
 @app.delete("/api/trips/{trip_id}/connectors")
