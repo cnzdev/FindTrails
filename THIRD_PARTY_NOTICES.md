@@ -234,3 +234,10 @@ DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
+
+## segno
+
+QR code generation for share links, pure Python, installed from PyPI
+(`segno>=1.6.0`). Source: https://github.com/heuer/segno
+Licensed under BSD-3-Clause (Copyright (c) 2016-2024, Lars Heuer).
+QR codes are generated locally; no third-party QR service is used.

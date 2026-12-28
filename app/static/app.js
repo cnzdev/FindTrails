@@ -6975,6 +6975,12 @@ function shareMenuModel(opts) {
     enabled: true,
   });
   items.push({
+    id: "link",
+    label: "Share link + QR…",
+    hint: "Upload to a free host, get a link + QR code",
+    enabled: true,
+  });
+  items.push({
     id: "download",
     label: opts.downloadLabel || "Download",
     hint: "Save to your Downloads folder",
@@ -7211,6 +7217,15 @@ async function _runShareAction(action) {
     }
     return;
   }
+  if (action === "link") {
+    const stagedPromise = _shareMenu.stagedPromise;
+    closeShareMenu(true);
+    try {
+      const staged = _shareMenu.staged || (await stagedPromise);
+      openShareLinkDialog(d, staged);
+    } catch (err) { toast(err.message, "err"); }
+    return;
+  }
   closeShareMenu(true);
   try {
     const staged = _shareMenu.staged || (await _shareMenu.stagedPromise);
@@ -7227,6 +7242,145 @@ async function _runShareAction(action) {
     toast(err.message, "err");
   }
   void anchor;
+}
+
+
+/* ---- Share link + QR dialog (issue #5) ----
+   Explicit consent first: uploading GPS data to a third-party free
+   host is never silent. QR is generated locally by the backend
+   (segno); no QR service sees the link. */
+function openShareLinkDialog(descriptor, staged) {
+  document.querySelector(".share-link-overlay")?.remove();
+  const names = staged.share.files.map((f) => f.name).join(", ");
+  const overlay = document.createElement("div");
+  overlay.className = "share-link-overlay";
+  overlay.innerHTML = `
+    <div class="share-link-dialog" role="dialog" aria-modal="true"
+         aria-label="Share link and QR code">
+      <h3>Share link + QR code</h3>
+      <p class="share-link-file">${escapeHtml(descriptor.title)} — ${escapeHtml(names)}</p>
+      <div class="share-link-consent">
+        <p>This uploads the file to <strong>Litterbox</strong> (or Gofile if
+        Litterbox is unavailable), a free third-party host (no account). <strong>Anyone with the link
+        can download it</strong> until it expires — and a GPX file
+        contains GPS coordinates. Only share links with people you
+        trust, and prefer a short expiry for sensitive routes.</p>
+        <label>Link expires after
+          <select class="share-link-expiry">
+            <option value="1">1 hour</option>
+            <option value="12">12 hours</option>
+            <option value="24">24 hours</option>
+            <option value="72" selected>72 hours (3 days)</option>
+          </select>
+        </label>
+      </div>
+      <div class="share-link-result hidden">
+        <img class="share-link-qr" alt="QR code for the download link">
+        <div class="share-link-urlrow">
+          <input class="share-link-url" readonly aria-label="Download link">
+          <button type="button" class="btn btn-sm share-link-copy">Copy link</button>
+        </div>
+        <div class="share-link-btnrow">
+          <button type="button" class="btn btn-sm share-link-copy-qr">Copy QR image</button>
+          <button type="button" class="btn btn-sm share-link-text">Text it</button>
+        </div>
+        <p class="share-link-meta"></p>
+        <p class="share-link-hint"></p>
+      </div>
+      <p class="share-link-error hidden" role="alert"></p>
+      <div class="share-link-actions">
+        <button type="button" class="btn share-link-cancel">Cancel</button>
+        <button type="button" class="btn btn-primary share-link-upload">
+          Upload &amp; create link</button>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey, true); };
+  const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); close(); } };
+  document.addEventListener("keydown", onKey, true);
+  overlay.addEventListener("pointerdown", (e) => { if (e.target === overlay) close(); });
+  overlay.querySelector(".share-link-cancel").addEventListener("click", close);
+  overlay.querySelector(".share-link-upload").focus();
+  overlay.querySelector(".share-link-upload").addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    const errEl = overlay.querySelector(".share-link-error");
+    btn.disabled = true;
+    btn.textContent = "Uploading…";
+    errEl.classList.add("hidden");
+    try {
+      const out = await api(`/api/share/${staged.share.share_id}/link`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          expiry_hours: Number(overlay.querySelector(".share-link-expiry").value),
+          confirm: true,
+        }),
+      });
+      overlay.querySelector(".share-link-consent").classList.add("hidden");
+      const result = overlay.querySelector(".share-link-result");
+      result.classList.remove("hidden");
+      result.querySelector(".share-link-qr").src = out.qr_svg_data_uri;
+      result.querySelector(".share-link-url").value = out.url;
+      result.querySelector(".share-link-meta").textContent =
+        `${out.filename} via ${out.host} · ${out.expiry_label}. ` +
+        "Your friend can scan the QR code or open the link to download.";
+      btn.textContent = "Done";
+      btn.disabled = false;
+      btn.addEventListener("click", close, { once: true });
+      overlay.querySelector(".share-link-cancel").classList.add("hidden");
+      const ua = navigator.userAgent || "";
+      const isMac = /Macintosh|Mac OS X/.test(ua);
+      const isWin = /Windows/.test(ua);
+      result.querySelector(".share-link-hint").textContent = isMac
+        ? "On this Mac: “Text it” opens Messages with the link ready to send; or Copy QR image and paste it into iMessage."
+        : isWin
+          ? "On this PC: “Text it” opens Phone Link / your default messaging app with the link ready; or Copy QR image and paste it into a message."
+          : "“Text it” opens your messaging app with the link ready; or Copy QR image and paste it into a message.";
+      result.querySelector(".share-link-text").addEventListener("click", () => {
+        const body = encodeURIComponent(
+          `${descriptor.title} — download the GPX here (${out.expiry_label.toLowerCase()}): ${out.url}`);
+        // macOS Messages handles sms:&body= ; Windows routes sms: to
+        // Phone Link / default messaging app. No recipient prefilled.
+        window.location.href = isMac ? `sms:&body=${body}` : `sms:?&body=${body}`;
+      });
+      result.querySelector(".share-link-copy-qr").addEventListener("click", async () => {
+        try {
+          const img = result.querySelector(".share-link-qr");
+          const canvas = document.createElement("canvas");
+          canvas.width = 440; canvas.height = 440;
+          const ctx2d = canvas.getContext("2d");
+          ctx2d.fillStyle = "#ffffff"; ctx2d.fillRect(0, 0, 440, 440);
+          ctx2d.drawImage(img, 0, 0, 440, 440);
+          const blob = await new Promise((res) => canvas.toBlob(res, "image/png"));
+          if (!blob || !navigator.clipboard || typeof ClipboardItem === "undefined") {
+            throw new Error("clipboard image unsupported");
+          }
+          await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+          toast("QR image copied — paste it into Messages or mail.", "ok");
+        } catch {
+          const a = document.createElement("a");
+          a.href = out.qr_svg_data_uri;
+          a.download = "findtrails-share-qr.svg";
+          a.click();
+          toast("Copying images isn't supported here — QR downloaded instead.", "warn");
+        }
+      });
+      result.querySelector(".share-link-copy").addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(out.url);
+          toast("Link copied.", "ok");
+        } catch {
+          result.querySelector(".share-link-url").select();
+          toast("Copy failed — link selected, press Ctrl/Cmd+C.", "warn");
+        }
+      });
+    } catch (err) {
+      errEl.textContent = `${err.message} You can still use Copy file or Download from the Share menu.`;
+      errEl.classList.remove("hidden");
+      btn.disabled = false;
+      btn.textContent = "Try again";
+    }
+  });
 }
 
 /* ---- Share descriptors per surface ---- */

@@ -4078,3 +4078,32 @@ def api_share_reveal(share_id: str) -> dict[str, Any]:
     except ShareError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"status": "revealed", "count": len(paths)}
+
+
+class ShareLinkRequest(BaseModel):
+    expiry_hours: int = 72
+    confirm: bool = False
+
+
+@app.post("/api/share/{share_id}/link")
+def api_share_link(share_id: str, req: ShareLinkRequest) -> dict[str, Any]:
+    """Upload a staged share to a free no-account host; return link+QR.
+
+    Explicit consent only: the UI consent dialog sets confirm=true
+    after disclosing the third-party upload, anyone-with-link
+    access, expiry, and GPS contents. Never called silently.
+    """
+    if not req.confirm:
+        raise HTTPException(
+            status_code=400,
+            detail="Share-link upload requires explicit confirmation.",
+        )
+    manifest, paths = _staged_or_404(share_id)
+    from app.share import ShareError
+    from app.share_link import create_share_link
+
+    try:
+        return create_share_link(manifest, paths, expiry_h=req.expiry_hours)
+    except ShareError as exc:
+        status = 413 if "Too large" in str(exc) else 502
+        raise HTTPException(status_code=status, detail=str(exc))
