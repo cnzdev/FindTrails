@@ -17,3 +17,16 @@ def test_planner_map_explore_features():
     assert "attachCameraFloorGuard(tripsState.map" in JS
     # trail click popup: globe + elevation + street view
     assert "globeButtonHtml(member.name" in JS and "streetViewUrl(e.lngLat.lat" in JS
+
+
+def test_planner_3d_terrain_performance_guards():
+    # No unguarded 60fps setData() storm on trip-scan-tiles during 3D pitch/pan moves.
+    assert "if (tripScanActiveTiles.size > 0) renderTripScanActiveTiles();" in JS
+    assert "if (tripScanActiveTiles.size === 0 && !_tripScanTilesHadFeatures) return;" in JS
+    # Hover raycast skips active drags/animations and throttles under 3D terrain.
+    assert "e.originalEvent?.buttons || tripsState.map.isMoving()" in JS
+    assert "tripsState.terrain3d ? 120 : 60" in JS
+    # Planner DEM stays at maxzoom 13 (~16x fewer tiles/triangles than z15) and reuses initial mercator DEM.
+    dem_block = JS.split('addSource("trip-terrain-dem"', 1)[1].split("});", 1)[0]
+    assert "maxzoom: 13" in dem_block
+    assert "canReuseInitial" in JS

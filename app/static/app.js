@@ -2048,34 +2048,42 @@ function setTerrainButtonLoading(btn, loading) {
 function enable3DTerrainSafely(map, demSourceId, isTerrainActive, opts = {}) {
   if (!map || !isTerrainActive()) return;
   const exaggeration = opts.exaggeration ?? 1.2;
+  const demMaxZoom = opts.demMaxZoom ?? 13;
   const suppressScan = opts.onBeforeMove || (() => {});
   map._terrainExaggeration = exaggeration;
   attachCameraFloorGuard(map, isTerrainActive);
 
   // Proven MapLibre GL JS v5 fix for high-elevation 3D terrain blackouts:
-  // 1) Wait for mercator projection to settle (idle),
+  // 1) Wait for mercator projection to settle (idle) if coming from globe,
   // 2) Tilt to 55° FIRST (while still flat 2D) and wait for moveend,
-  // 3) Attach setTerrain() with a fresh raster-dem source ID so MapLibre's
-  //    terrain TileManager is created cleanly for the final tilted frustum
-  //    (never stuck at 0 renderable tiles from globe or mid-animation).
+  // 3) Attach setTerrain() — reusing the clean mercator DEM source on first
+  //    switch (avoiding a full style-source teardown/rebuild) or creating a
+  //    fresh source ID when recovering from globe/prior terrain so MapLibre's
+  //    terrain TileManager is never stuck at 0 renderable tiles.
   const attachFreshTerrain = () => {
     if (!map || !isTerrainActive()) return;
-    const prevId = map._activeDemSourceId || demSourceId;
-    const freshId = `${demSourceId}-${++_terrainDemSeq}`;
     try {
-      map.setTerrain(null);
-      if (prevId && map.getSource(prevId)) {
-        try { map.removeSource(prevId); } catch {}
+      const canReuseInitial = !opts.hadGlobe && !map._activeDemSourceId && Boolean(map.getSource(demSourceId));
+      let targetId = demSourceId;
+      if (canReuseInitial) {
+        map._activeDemSourceId = demSourceId;
+      } else {
+        const prevId = map._activeDemSourceId || demSourceId;
+        targetId = `${demSourceId}-${++_terrainDemSeq}`;
+        map.setTerrain(null);
+        if (prevId && map.getSource(prevId)) {
+          try { map.removeSource(prevId); } catch {}
+        }
+        map.addSource(targetId, {
+          type: "raster-dem",
+          tiles: ["/api/tiles/terrarium/{z}/{x}/{y}.png"],
+          tileSize: 256,
+          maxzoom: demMaxZoom,
+          encoding: "terrarium",
+        });
+        map._activeDemSourceId = targetId;
       }
-      map.addSource(freshId, {
-        type: "raster-dem",
-        tiles: ["/api/tiles/terrarium/{z}/{x}/{y}.png"],
-        tileSize: 256,
-        maxzoom: 15,
-        encoding: "terrarium",
-      });
-      map._activeDemSourceId = freshId;
-      map.setTerrain({ source: freshId, exaggeration });
+      map.setTerrain({ source: targetId, exaggeration });
       map.triggerRepaint();
       if (opts.onReady) {
         // Clear the button spinner once DEM tiles settle (idle),
@@ -14860,7 +14868,7 @@ function _ensureTripMap() {
       type: "raster-dem",
       tiles: ["/api/tiles/terrarium/{z}/{x}/{y}.png"],
       tileSize: 256,
-      maxzoom: 15,
+      maxzoom: 13,
       encoding: "terrarium",
       attribution: "Elevation: Terrarium / AWS Terrain Tiles",
     });
@@ -15134,25 +15142,43 @@ function _ensureTripMap() {
 
     const _clickableTripLayers = (ids) => ids.filter((id) => tripsState.map.getLayer(id));
 
+    let _tripHoverLastMs = 0;
     tripsState.map.on("mousemove", (e) => {
       const canvas = tripsState.map.getCanvas();
       if (tripsState.isBoxZoom || tripsState.cutSession) {
         canvas.style.cursor = "crosshair";
         return;
       }
+      // Never raycast 3D terrain layers while dragging/tilting/rotating or mid-animation.
+      if (e.originalEvent?.buttons || tripsState.map.isMoving()) return;
+      const now = performance.now();
+      const throttleMs = tripsState.terrain3d ? 120 : 60;
+      if (now - _tripHoverLastMs < throttleMs) return;
+      _tripHoverLastMs = now;
+
       const box = [[e.point.x - 8, e.point.y - 8], [e.point.x + 8, e.point.y + 8]];
-      const hitLayers = _clickableTripLayers([
-        "trip-connectors-layer",
-        "trip-order-badges-circle",
-        "trip-lines-selected",
-        "trip-lines-layer",
-        "trip-lines-casing",
-        "trip-endpoints-layer",
-        "trip-candidates-points",
-        "trip-candidates-layer",
-        "trip-candidates-casing",
-        "trip-candidates-labels",
-      ]);
+      const layerIds = [];
+      if ((tripsState.current?.connectors || []).length) {
+        layerIds.push("trip-connectors-layer");
+      }
+      if ((tripsState.current?.trails || []).length) {
+        layerIds.push(
+          "trip-order-badges-circle",
+          "trip-lines-selected",
+          "trip-lines-layer",
+          "trip-lines-casing",
+          "trip-endpoints-layer",
+        );
+      }
+      if ((tripsState.areaCandidates || []).length) {
+        layerIds.push(
+          "trip-candidates-points",
+          "trip-candidates-layer",
+          "trip-candidates-casing",
+          "trip-candidates-labels",
+        );
+      }
+      const hitLayers = _clickableTripLayers(layerIds);
       const hits = hitLayers.length
         ? tripsState.map.queryRenderedFeatures(box, { layers: hitLayers })
         : [];
@@ -15312,7 +15338,9 @@ function _ensureTripMap() {
       },
     });
 
-    tripsState.map.on("move", renderTripScanActiveTiles);
+    tripsState.map.on("move", () => {
+      if (tripScanActiveTiles.size > 0) renderTripScanActiveTiles();
+    });
     tripsState.map.on("moveend", () => scheduleSaveUiState());
     _attachTripBoxZoom(tripsState.map);
     _attachTripMapContextMenu(tripsState.map);
@@ -15507,9 +15535,11 @@ function _tripCorridorFeatures(trip) {
   return features;
 }
 
+let _tripScanTilesHadFeatures = false;
 function renderTripScanActiveTiles() {
   const m = tripsState.map;
   if (!m || !tripsState.mapLoaded || !m.getSource("trip-scan-tiles")) return;
+  if (tripScanActiveTiles.size === 0 && !_tripScanTilesHadFeatures) return;
   const b = m.getBounds();
   const padLat = (b.getNorth() - b.getSouth()) * 0.012;
   const padLon = (b.getEast() - b.getWest()) * 0.012;
@@ -15540,6 +15570,7 @@ function renderTripScanActiveTiles() {
       },
     });
   }
+  _tripScanTilesHadFeatures = features.length > 0;
   m.getSource("trip-scan-tiles").setData({ type: "FeatureCollection", features });
   _syncTripScanAnts();
 }
@@ -17832,10 +17863,23 @@ async function saveTripCombinedGpx({ openInEditor = false, mode = "update" } = {
   });
 
   if (typeof ResizeObserver !== "undefined" && mapWrap) {
-    const ro = new ResizeObserver(() => {
-      if (tripsState.map && tripsState.mapLoaded) {
-        tripsState.map.resize();
-      }
+    let lastW = 0;
+    let lastH = 0;
+    let rafId = 0;
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      const w = Math.round(rect?.width || 0);
+      const h = Math.round(rect?.height || 0);
+      if (w === lastW && h === lastH) return;
+      lastW = w;
+      lastH = h;
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        if (tripsState.map && tripsState.mapLoaded) {
+          tripsState.map.resize();
+        }
+      });
     });
     ro.observe(mapWrap);
   }
