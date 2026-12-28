@@ -23,12 +23,12 @@ _OVERPASS_URLS = (
 )
 
 
-async def _post_overpass(query: str) -> list[dict[str, Any]]:
+async def _post_overpass(query: str, timeout: float = 16.0) -> list[dict[str, Any]]:
     client = get_async_client()
     last_exc: Exception | None = None
     for idx, url in enumerate(_OVERPASS_URLS):
         try:
-            resp = await client.post(url, data={"data": query}, timeout=16.0)
+            resp = await client.post(url, data={"data": query}, timeout=timeout)
             if resp.status_code in (429, 503, 504) and idx + 1 < len(_OVERPASS_URLS):
                 last_exc = httpx.HTTPStatusError(
                     f"Overpass HTTP {resp.status_code}", request=resp.request, response=resp

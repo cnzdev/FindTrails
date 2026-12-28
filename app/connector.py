@@ -41,6 +41,7 @@ BARRIER_FREEWAY = 3
 BARRIER_MAJOR_ROAD = 4
 BARRIER_CLIFF_WALL = 5
 BARRIER_PRIVATE = 6
+BARRIER_STREAM = 7  # stream/wash: road culverts & trail wash-crossings carve it; river/canal stay hard
 
 # Activity presets: (default_max_grade_pct, default_allow_offtrail, climb_weight, allow_steps)
 ACTIVITY_PRESETS: dict[str, dict[str, Any]] = {
@@ -746,15 +747,21 @@ def _rasterize_vectors(
                 bcode = BARRIER_WATERWAY
         elif ww == "stream":
             if str(tags.get("tunnel") or "").lower() in ("", "no", "false"):
+                # Intermittent streams (desert washes) are dry crossings for
+                # trails/roads most of the year -- burning them as walls cut
+                # the Phoenix trail/road network at every wash. Perennial
+                # streams stay barriers under bridges_only.
                 intermittent = str(tags.get("intermittent") or "").lower() == "yes"
-                if rules.water_crossing == "bridges_only" or not intermittent:
-                    bcode = BARRIER_WATERWAY
+                if not intermittent:
+                    bcode = BARRIER_STREAM
         elif nat == "cliff" or bar in ("wall", "fence", "city_wall", "retaining_wall"):
             bcode = BARRIER_CLIFF_WALL
-        elif hw and acc in ("private", "no"):
-            legal, _ = _way_legal_and_cost(tags, rules)
-            if not legal:
-                bcode = BARRIER_PRIVATE
+        # NOTE: a private-access street/driveway is merely not a usable
+        # corridor -- it is NOT a leak-proof wall. Burning it as a barrier
+        # sealed whole gated-community street grids (Phoenix: thousands of
+        # access=private residential/service ways) and cut every public road
+        # that intersects one, making city connectors impossible. Private
+        # *areas* (polygons, pass 1) remain barriers to off-trail travel.
 
         if bcode != BARRIER_NONE:
             _burn_polyline(grid, pts, four_connected=True, fn=lambda idx, bc=bcode: _set_barrier(grid, idx, bc))
@@ -767,7 +774,7 @@ def _rasterize_vectors(
                     grid,
                     poly,
                     four_connected=False,
-                    fn=lambda idx: _mark_network(grid, idx, 0.18, carve_barriers=()),
+                    fn=lambda idx: _mark_network(grid, idx, 0.18, carve_barriers=(BARRIER_PRIVATE, BARRIER_CLIFF_WALL, BARRIER_STREAM, BARRIER_MAJOR_ROAD)),
                 )
 
     grade_separated_ways: list[tuple[list[tuple[float, float]], float]] = []
@@ -783,7 +790,19 @@ def _rasterize_vectors(
         elif is_ford and rules.water_crossing == "allow_fords":
             ford_ways.append(pts)
         else:
-            carve = (BARRIER_MAJOR_ROAD,) if str(tags.get("footway") or "").lower() == "crossing" else ()
+            # A mapped legal road/path crossing a barrier line is a real
+            # crossing: intersection (major road / private street), culvert
+            # (road over a wash), gate (fence), switchback (cliff). Only
+            # freeways, rivers/canals, and open water stay uncarved at grade.
+            hw_tag = str(tags.get("highway") or "").lower()
+            carve = [BARRIER_PRIVATE, BARRIER_CLIFF_WALL, BARRIER_MAJOR_ROAD]
+            if hw_tag in ("residential", "tertiary", "tertiary_link", "unclassified",
+                          "service", "living_street", "track", "primary", "secondary",
+                          "primary_link", "secondary_link"):
+                carve.append(BARRIER_STREAM)  # road over wash = culvert/bridge
+            elif rules.water_crossing == "allow_fords":
+                carve.append(BARRIER_STREAM)
+            carve = tuple(carve)
             _burn_polyline(
                 grid,
                 pts,
@@ -797,6 +816,9 @@ def _rasterize_vectors(
         BARRIER_MAJOR_ROAD,
         BARRIER_WATERWAY,
         BARRIER_WATER_BODY,
+        BARRIER_STREAM,
+        BARRIER_PRIVATE,
+        BARRIER_CLIFF_WALL,
     )
     for pts, mult in grade_separated_ways:
         _burn_polyline(
@@ -815,7 +837,7 @@ def _rasterize_vectors(
                 pts,
                 four_connected=True,
                 fn=lambda idx: _mark_network(
-                    grid, idx, 0.65, carve_barriers=(BARRIER_WATERWAY,), clear_neighbors=True
+                    grid, idx, 0.65, carve_barriers=(BARRIER_WATERWAY, BARRIER_STREAM), clear_neighbors=True
                 ),
             )
 
@@ -829,9 +851,9 @@ def _rasterize_vectors(
         bar = str(tags.get("barrier") or "").lower()
         acc = str(tags.get("access") or "").lower()
         if ford not in ("", "no", "false") and rules.water_crossing == "allow_fords":
-            _mark_network(grid, idx, 0.65, carve_barriers=(BARRIER_WATERWAY,), clear_neighbors=True)
+            _mark_network(grid, idx, 0.65, carve_barriers=(BARRIER_WATERWAY, BARRIER_STREAM), clear_neighbors=True)
         elif hw == "crossing":
-            _mark_network(grid, idx, 0.30, carve_barriers=(BARRIER_MAJOR_ROAD,), clear_neighbors=True)
+            _mark_network(grid, idx, 0.30, carve_barriers=(BARRIER_MAJOR_ROAD, BARRIER_STREAM, BARRIER_PRIVATE), clear_neighbors=True)
         elif bar in ("gate", "lift_gate", "stile", "kissing_gate", "cattle_grid") and acc not in ("private", "no"):
             if rules.activity == "horse" and bar in ("stile", "kissing_gate", "cattle_grid"):
                 continue
@@ -1008,6 +1030,7 @@ def _astar_solve(
                     BARRIER_MAJOR_ROAD: "major_road",
                     BARRIER_CLIFF_WALL: "cliff_wall",
                     BARRIER_PRIVATE: "private",
+                    BARRIER_STREAM: "waterway",
                 }.get(b, "barrier")
                 blockers[key] = blockers.get(key, 0) + 1
                 continue
@@ -1029,6 +1052,13 @@ def _astar_solve(
             grade_frac = dz / step_d
             abs_grade_pct = abs(grade_frac) * 100.0
             allowed_grade = net_max_grade if (vnet and is_net[u]) else max_grade
+            if allowed_grade < net_max_grade:
+                # Trailhead halo: GPX endpoints sit on steep trail tread that
+                # may not rasterize onto the mapped network; don't let DEM
+                # grade in the first ~80 m seal the endpoint in.
+                if ((vr - sr) ** 2 + (vc - sc) ** 2 <= snap_sq
+                        or (vr - er) ** 2 + (vc - ec) ** 2 <= snap_sq):
+                    allowed_grade = net_max_grade
             if abs_grade_pct > allowed_grade:
                 blockers["max_grade"] = blockers.get("max_grade", 0) + 1
                 if abs_grade_pct < min_rejected_grade:
@@ -1410,7 +1440,7 @@ async def fetch_corridor_osm_elements(
 
     bb = f"{south:.5f},{west:.5f},{north:.5f},{east:.5f}"
     query = (
-        f"[out:json][timeout:14];\n"
+        f"[out:json][timeout:25];\n"
         f"(\n"
         f'  way["highway"]({bb});\n'
         f'  way["railway"~"^(rail|light_rail|subway|narrow_gauge)$"]({bb});\n'
@@ -1418,7 +1448,9 @@ async def fetch_corridor_osm_elements(
         f'  way["natural"~"^(water|cliff|scrub|scree|wetland)$"]({bb});\n'
         f'  way["landuse"~"^(reservoir|basin)$"]({bb});\n'
         f'  way["barrier"~"^(wall|fence|city_wall|retaining_wall)$"]({bb});\n'
-        f'  way["access"~"^(private|no)$"]({bb});\n'
+        f'  way["access"~"^(private|no)$"]["landuse"]({bb});\n'
+        f'  way["access"~"^(private|no)$"]["leisure"]({bb});\n'
+        f'  way["access"~"^(private|no)$"]["natural"]({bb});\n'
         f'  node["ford"]({bb});\n'
         f'  node["highway"="crossing"]({bb});\n'
         f'  node["barrier"~"^(gate|stile|kissing_gate|lift_gate|cattle_grid)$"]({bb});\n'
@@ -1427,7 +1459,7 @@ async def fetch_corridor_osm_elements(
         f">;\n"
         f"out skel qt;"
     )
-    return await _post_overpass(query)
+    return await _post_overpass(query, timeout=30.0)
 
 
 def _collect_cached_corridor_polylines(
