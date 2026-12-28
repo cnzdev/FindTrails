@@ -6942,6 +6942,148 @@ document.getElementById("btn-explore-camp-water").addEventListener("click", (e) 
   syncCampWaterOverlay(exploreMap, exploreMapLoaded, exploreIsCampWater, "explore-pois-source", "explore-pois-circle", "explore-pois-label", "btn-explore-camp-water", true);
 });
 
+/* ---- Moveable Explore Filter Overlay (persisted to localStorage + ui_state.json) ---- */
+const EXPLORE_FILTER_POS_KEY = "findtrails.exploreFilterPos";
+let _exploreFilterPos = null; // { left, top } in px relative to .explore-map-pane, or null for default
+
+function _clampExploreFilterPos(pos) {
+  const bar = document.getElementById("explore-top-bar");
+  const pane = bar?.offsetParent || bar?.parentElement;
+  if (!bar || !pane) return pos;
+  const paneW = pane.clientWidth || 0;
+  const paneH = pane.clientHeight || 0;
+  const barW = bar.offsetWidth || 0;
+  const barH = bar.offsetHeight || 0;
+  if (paneW <= 0 || paneH <= 0 || barW <= 0 || barH <= 0) return pos;
+  const pad = 8;
+  const maxLeft = Math.max(pad, paneW - barW - pad);
+  const maxTop = Math.max(pad, paneH - barH - pad);
+  return {
+    left: Math.round(Math.max(pad, Math.min(maxLeft, Number(pos.left) || pad))),
+    top: Math.round(Math.max(pad, Math.min(maxTop, Number(pos.top) || pad))),
+  };
+}
+
+function _applyExploreFilterPos(pos, { persist = false } = {}) {
+  const bar = document.getElementById("explore-top-bar");
+  const resetBtn = document.getElementById("btn-explore-filter-reset-pos");
+  if (!bar) return;
+  if (!pos || !Number.isFinite(Number(pos.left)) || !Number.isFinite(Number(pos.top))) {
+    _exploreFilterPos = null;
+    bar.style.left = "";
+    bar.style.top = "";
+    bar.style.right = "";
+    bar.style.bottom = "";
+    if (resetBtn) resetBtn.classList.add("hidden");
+    if (persist) {
+      try { localStorage.removeItem(EXPLORE_FILTER_POS_KEY); } catch {}
+      scheduleSaveUiState();
+    }
+    return;
+  }
+  const clamped = _clampExploreFilterPos({ left: Number(pos.left), top: Number(pos.top) });
+  _exploreFilterPos = clamped;
+  bar.style.left = `${clamped.left}px`;
+  bar.style.top = `${clamped.top}px`;
+  bar.style.right = "auto";
+  bar.style.bottom = "auto";
+  if (resetBtn) resetBtn.classList.remove("hidden");
+  if (persist) {
+    try { localStorage.setItem(EXPLORE_FILTER_POS_KEY, JSON.stringify(clamped)); } catch {}
+    scheduleSaveUiState();
+  }
+}
+
+(function _initExploreFilterDrag() {
+  const bar = document.getElementById("explore-top-bar");
+  const handle = document.getElementById("explore-filter-drag-handle");
+  const resetBtn = document.getElementById("btn-explore-filter-reset-pos");
+  if (!bar || !handle) return;
+
+  try {
+    const raw = localStorage.getItem(EXPLORE_FILTER_POS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Number.isFinite(Number(parsed.left)) && Number.isFinite(Number(parsed.top))) {
+        _applyExploreFilterPos(parsed, { persist: false });
+      }
+    }
+  } catch {}
+
+  let drag = null;
+  const startDrag = (e) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    if (e.target.closest("button, input, select, textarea, a, label, .explore-place-dropdown")) return;
+    const pane = bar.offsetParent || bar.parentElement;
+    if (!pane) return;
+    drag = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      origLeft: bar.offsetLeft,
+      origTop: bar.offsetTop,
+      moved: false,
+    };
+    bar.classList.add("dragging");
+    try { bar.setPointerCapture(e.pointerId); } catch {}
+    e.preventDefault();
+  };
+
+  bar.addEventListener("pointerdown", startDrag);
+  bar.addEventListener("pointermove", (e) => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    if (!drag.moved && Math.hypot(dx, dy) < 3) return;
+    drag.moved = true;
+    _applyExploreFilterPos({ left: drag.origLeft + dx, top: drag.origTop + dy }, { persist: false });
+  });
+
+  const endDrag = (e) => {
+    if (!drag || (e.pointerId != null && e.pointerId !== drag.pointerId)) return;
+    const didMove = drag.moved;
+    try { bar.releasePointerCapture(drag.pointerId); } catch {}
+    drag = null;
+    bar.classList.remove("dragging");
+    if (didMove && _exploreFilterPos) {
+      _applyExploreFilterPos(_exploreFilterPos, { persist: true });
+    }
+  };
+  bar.addEventListener("pointerup", endDrag);
+  bar.addEventListener("pointercancel", endDrag);
+
+  handle.addEventListener("dblclick", (e) => {
+    if (e.target.closest("button")) return;
+    _applyExploreFilterPos(null, { persist: true });
+  });
+  handle.addEventListener("keydown", (e) => {
+    if (e.target.closest("button")) return;
+    const step = e.shiftKey ? 50 : 16;
+    const curL = _exploreFilterPos ? _exploreFilterPos.left : bar.offsetLeft;
+    const curT = _exploreFilterPos ? _exploreFilterPos.top : bar.offsetTop;
+    if (e.key === "ArrowLeft") { _applyExploreFilterPos({ left: curL - step, top: curT }, { persist: true }); e.preventDefault(); }
+    else if (e.key === "ArrowRight") { _applyExploreFilterPos({ left: curL + step, top: curT }, { persist: true }); e.preventDefault(); }
+    else if (e.key === "ArrowUp") { _applyExploreFilterPos({ left: curL, top: curT - step }, { persist: true }); e.preventDefault(); }
+    else if (e.key === "ArrowDown") { _applyExploreFilterPos({ left: curL, top: curT + step }, { persist: true }); e.preventDefault(); }
+    else if (e.key === "Home") { _applyExploreFilterPos(null, { persist: true }); e.preventDefault(); }
+  });
+  resetBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    _applyExploreFilterPos(null, { persist: true });
+  });
+
+  // Re-clamp saved position whenever Explore tab opens, window resizes, or sidebar toggles.
+  const pane = bar.parentElement;
+  if (typeof ResizeObserver !== "undefined" && pane) {
+    const ro = new ResizeObserver(() => {
+      if (_exploreFilterPos && pane.clientWidth > 0 && pane.clientHeight > 0) {
+        _applyExploreFilterPos(_exploreFilterPos, { persist: false });
+      }
+    });
+    ro.observe(pane);
+  }
+})();
+
 
 
 /* ==================== SHARE MENU ====================
@@ -13942,6 +14084,7 @@ function collectUiState() {
       filters: _serializeChipState(exploreFilterState),
       hideSaved: !!document.getElementById("explore-hide-saved")?.checked,
       listFilter: document.getElementById("explore-list-filter")?.value || "",
+      filterPos: _exploreFilterPos ? { left: _exploreFilterPos.left, top: _exploreFilterPos.top } : null,
     },
     discover: {
       source: document.getElementById("discover-source")?.value || "all",
@@ -14123,6 +14266,9 @@ function applyRestoredUiState(saved) {
       if (hideEl && typeof saved.explore.hideSaved === "boolean") hideEl.checked = saved.explore.hideSaved;
       const listFilterEl = document.getElementById("explore-list-filter");
       if (listFilterEl && typeof saved.explore.listFilter === "string") listFilterEl.value = saved.explore.listFilter;
+      if (saved.explore.filterPos && Number.isFinite(Number(saved.explore.filterPos.left)) && Number.isFinite(Number(saved.explore.filterPos.top))) {
+        _applyExploreFilterPos(saved.explore.filterPos, { persist: false });
+      }
     }
 
     // 2. Trail Search (Discover) form, filters & results

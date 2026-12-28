@@ -599,7 +599,12 @@
           <button class="map-btn" id="btn-explore-snapshot" type="button" title="Capture a shareable image or printable map of this view">📷 Snapshot</button>
         </div>
 
-        <div class="explore-top-bar">
+        <div class="explore-top-bar" id="explore-top-bar">
+          <div class="explore-filter-drag-bar" id="explore-filter-drag-handle" tabindex="0" role="group" aria-label="Move Explore filter window" title="Drag to relocate this filter overlay (double-click to reset position)">
+            <span class="explore-filter-drag-grip" aria-hidden="true">⠿</span>
+            <span class="explore-filter-drag-label">Explore Filters</span>
+            <button type="button" class="explore-filter-reset-pos hidden" id="btn-explore-filter-reset-pos" title="Snap filter overlay back to default position">↺ Reset position</button>
+          </div>
           <div class="explore-action-row">
             <div class="explore-place-search" id="explore-place-search">
               <input

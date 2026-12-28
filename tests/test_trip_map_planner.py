@@ -30,3 +30,14 @@ def test_planner_3d_terrain_performance_guards():
     dem_block = JS.split('addSource("trip-terrain-dem"', 1)[1].split("});", 1)[0]
     assert "maxzoom: 13" in dem_block
     assert "canReuseInitial" in JS
+
+
+def test_explore_filter_overlay_moveable_and_persisted():
+    assert 'id="explore-top-bar"' in HTML
+    assert 'id="explore-filter-drag-handle"' in HTML
+    assert 'id="btn-explore-filter-reset-pos"' in HTML
+    assert ".explore-filter-drag-bar" in CSS and ".explore-top-bar.dragging" in CSS
+    assert "findtrails.exploreFilterPos" in JS
+    assert "localStorage.setItem(EXPLORE_FILTER_POS_KEY" in JS
+    assert "filterPos:" in JS and "saved.explore.filterPos" in JS
+    assert "_clampExploreFilterPos" in JS and "setPointerCapture" in JS
