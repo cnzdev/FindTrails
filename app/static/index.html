@@ -262,13 +262,20 @@
                 <div class="btn-group" id="trip-basemap-switcher">
                   <button class="map-btn active" aria-pressed="true" data-layer="topo" type="button">Topo</button>
                   <button class="map-btn" data-layer="satellite" type="button">Satellite</button>
+                  <button class="map-btn" data-layer="osm" type="button">Streets</button>
                 </div>
+                <button class="map-btn" id="btn-trip-terrain" type="button" aria-pressed="false" title="3D terrain (right-drag to tilt)">3D Terrain</button>
+                <button class="map-btn" id="btn-trip-fit" type="button" title="Fit map to whole plan">⛶ Fit Plan</button>
               </div>
               <div class="trip-map-legend" id="trip-map-legend">
                 <span><i class="legend-dot" style="background:#ff6b2b;"></i> Plan Trails</span>
                 <span><i class="legend-dot" style="background:#c084fc;"></i> Auto-Connector</span>
                 <span><i class="legend-dot" style="background:#64748b;"></i> Area Candidates</span>
+                <span class="muted" title="Right-click anywhere on the map for Street View, directions, coordinates, and planning">Right-click: Street View &amp; more</span>
               </div>
+              <div class="trip-map-resize" id="trip-map-resize" role="separator" aria-orientation="horizontal"
+                   aria-label="Resize plan map height" aria-valuemin="240" aria-valuemax="900" aria-valuenow="390"
+                   tabindex="0" title="Drag to resize map height (arrow keys work too)"></div>
             </div>
 
             <aside id="trip-area-panel" class="trip-area-panel hidden" aria-label="Trails in captured area">

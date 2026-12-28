@@ -13341,6 +13341,9 @@ function attachMapContextMenu(targetMap, mode) {
 
     const menu = document.getElementById("map-context-menu");
     if (!menu) return;
+    menu.querySelector('[data-act="box-zoom"]')?.classList.toggle("hidden", mode === "trip");
+    const resetBtn = menu.querySelector('[data-act="reset-view"]');
+    if (resetBtn) resetBtn.textContent = mode === "trip" ? "⛶ Fit Whole Plan" : "🌐 Reset View (Globe)";
     menu.classList.remove("hidden");
     const mw = menu.offsetWidth || 190;
     const mh = menu.offsetHeight || 170;
@@ -13368,7 +13371,9 @@ document.getElementById("map-context-menu").addEventListener("click", async (e) 
     const bzBtn = document.getElementById(mode === "explore" ? "btn-explore-box-zoom" : "btn-box-zoom");
     if (bzBtn) bzBtn.click();
   } else if (act === "reset-view") {
-    if (mode === "explore") {
+    if (mode === "trip") {
+      renderTripMap(true);
+    } else if (mode === "explore") {
       if (exploreIsTerrain) {
         exploreIsTerrain = false;
         const tBtn = document.getElementById("btn-explore-terrain");
@@ -13872,6 +13877,7 @@ const tripsState = {
   mapLoaded: false,
   mapPopup: null,
   basemap: "topo",
+  terrain3d: false,
   selectedTrailId: null,
   memberships: {}, // trail_id -> [trip names], for the My Trails badge
   pendingCreateArea: null, // { area_bbox, area_label } from Explore "Plan Here"
@@ -14264,18 +14270,39 @@ function _ensureTripMap() {
           maxzoom: 18,
           attribution: "Tiles © Esri",
         },
+        osm: {
+          type: "raster",
+          tiles: ["/api/tiles/osm/{z}/{x}/{y}.png"],
+          tileSize: 256,
+          maxzoom: 19,
+          attribution: "© OpenStreetMap",
+        },
       },
       layers: [
-        { id: "trip-topo", type: "raster", source: "topo", layout: { visibility: tripsState.basemap === "satellite" ? "none" : "visible" } },
+        { id: "trip-topo", type: "raster", source: "topo", layout: { visibility: tripsState.basemap === "topo" ? "visible" : "none" } },
         { id: "trip-satellite", type: "raster", source: "satellite", layout: { visibility: tripsState.basemap === "satellite" ? "visible" : "none" } },
+        { id: "trip-osm", type: "raster", source: "osm", layout: { visibility: tripsState.basemap === "osm" ? "visible" : "none" } },
       ],
     },
     center: [-98.5, 39.5],
     zoom: 3,
   });
-  tripsState.map.addControl(new maplibregl.NavigationControl({ showCompass: true }), "top-right");
+  tripsState.map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
+  tripsState.map.addControl(new maplibregl.ScaleControl({ unit: "imperial" }), "bottom-right");
+  tripsState.map.addControl(new maplibregl.FullscreenControl(), "top-right");
+  tuneMapScrollZoom(tripsState.map);
+  attachMapContextMenu(tripsState.map, "trip");
+  attachCameraFloorGuard(tripsState.map, () => tripsState.terrain3d);
   tripsState.map.on("load", () => {
     tripsState.mapLoaded = true;
+    tripsState.map.addSource("trip-terrain-dem", {
+      type: "raster-dem",
+      tiles: ["/api/tiles/terrarium/{z}/{x}/{y}.png"],
+      tileSize: 256,
+      maxzoom: 15,
+      encoding: "terrarium",
+      attribution: "Elevation: Terrarium / AWS Terrain Tiles",
+    });
     tripsState.map.addSource("trip-candidates", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     tripsState.map.addLayer({
       id: "trip-candidates-layer", type: "line", source: "trip-candidates",
@@ -14381,6 +14408,30 @@ function _ensureTripMap() {
                   : `<button class="btn btn-sm btn-primary" type="button" data-trip-action="add-candidate" data-key="${escapeHtml(cand.cache_key)}">＋ Add to Plan</button>`}
               </div>`)
             .addTo(tripsState.map);
+        }
+        return;
+      }
+      const trailHits = tripsState.map.queryRenderedFeatures(box, { layers: ["trip-lines-layer"] });
+      if (trailHits.length) {
+        const tid = Number(trailHits[0].properties?.id);
+        const member = (tripsState.current?.trails || []).find((m) => m.id === tid);
+        if (member) {
+          tripsState.selectedTrailId = tid;
+          if (tripsState.mapPopup) { try { tripsState.mapPopup.remove(); } catch {} }
+          const stats = [member.distance_km != null ? fmtDist(member.distance_km) : "",
+            member.elevation_gain_m != null ? `↗ ${Math.round(member.elevation_gain_m * 3.28084)} ft` : ""].filter(Boolean).join(" • ");
+          tripsState.mapPopup = new maplibregl.Popup({ maxWidth: "300px" })
+            .setLngLat(e.lngLat)
+            .setHTML(`
+              <div class="popup-title">${escapeHtml(member.name)}</div>
+              ${stats ? `<div class="popup-stats">${escapeHtml(stats)}</div>` : ""}
+              <div class="popup-actions" style="margin-top:6px;display:flex;gap:6px;align-items:center;">
+                ${globeButtonHtml(member.name, member.state, member.activities)}
+                <button class="btn btn-sm" type="button" data-trip-action="open-elevation" data-id="${tid}">⛰ Elevation</button>
+                <a class="btn btn-sm" href="${streetViewUrl(e.lngLat.lat, e.lngLat.lng)}" target="_blank" rel="noopener" style="text-decoration:none;">👀 Street View</a>
+              </div>`)
+            .addTo(tripsState.map);
+          renderTripMap(false);
         }
       }
     });
@@ -15489,8 +15540,69 @@ document.querySelectorAll("#trip-basemap-switcher .map-btn").forEach((btn) => {
     if (tripsState.map && tripsState.mapLoaded) {
       tripsState.map.setLayoutProperty("trip-topo", "visibility", tripsState.basemap === "topo" ? "visible" : "none");
       tripsState.map.setLayoutProperty("trip-satellite", "visibility", tripsState.basemap === "satellite" ? "visible" : "none");
+      tripsState.map.setLayoutProperty("trip-osm", "visibility", tripsState.basemap === "osm" ? "visible" : "none");
     }
   });
+});
+/* ---- Trip map height: drag/keyboard resize, persisted ---- */
+const TRIP_MAP_H_KEY = "findtrails.tripMapHeight";
+function _tripMapHeightBounds() {
+  return { min: 240, max: Math.max(300, Math.min(900, Math.round(window.innerHeight * 0.85))) };
+}
+function _applyTripMapHeight(h, persist = true) {
+  const { min, max } = _tripMapHeightBounds();
+  const clamped = Math.round(Math.max(min, Math.min(max, h)));
+  document.documentElement.style.setProperty("--trip-map-height", `${clamped}px`);
+  const handle = document.getElementById("trip-map-resize");
+  if (handle) { handle.setAttribute("aria-valuenow", String(clamped)); handle.setAttribute("aria-valuemax", String(max)); }
+  if (persist) { try { localStorage.setItem(TRIP_MAP_H_KEY, String(clamped)); } catch {} }
+  tripsState.map?.resize();
+  return clamped;
+}
+(function _initTripMapResize() {
+  const handle = document.getElementById("trip-map-resize");
+  if (!handle) return;
+  let saved = NaN;
+  try { saved = parseInt(localStorage.getItem(TRIP_MAP_H_KEY) || "", 10); } catch {}
+  if (Number.isFinite(saved)) _applyTripMapHeight(saved, false);
+  let drag = null;
+  handle.addEventListener("pointerdown", (e) => {
+    drag = { y: e.clientY, h: document.getElementById("trip-map")?.offsetHeight || 390 };
+    handle.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+  handle.addEventListener("pointermove", (e) => {
+    if (drag) _applyTripMapHeight(drag.h + (e.clientY - drag.y), false);
+  });
+  const endDrag = () => {
+    if (!drag) return;
+    drag = null;
+    _applyTripMapHeight(document.getElementById("trip-map")?.offsetHeight || 390, true);
+  };
+  handle.addEventListener("pointerup", endDrag);
+  handle.addEventListener("pointercancel", endDrag);
+  handle.addEventListener("keydown", (e) => {
+    const cur = document.getElementById("trip-map")?.offsetHeight || 390;
+    const { min, max } = _tripMapHeightBounds();
+    if (e.key === "ArrowDown") { _applyTripMapHeight(cur + (e.shiftKey ? 50 : 16)); e.preventDefault(); }
+    else if (e.key === "ArrowUp") { _applyTripMapHeight(cur - (e.shiftKey ? 50 : 16)); e.preventDefault(); }
+    else if (e.key === "Home") { _applyTripMapHeight(min); e.preventDefault(); }
+    else if (e.key === "End") { _applyTripMapHeight(max); e.preventDefault(); }
+  });
+  handle.addEventListener("dblclick", () => _applyTripMapHeight(390));
+})();
+document.getElementById("btn-trip-fit")?.addEventListener("click", () => renderTripMap(true));
+document.getElementById("btn-trip-terrain")?.addEventListener("click", (e) => {
+  tripsState.terrain3d = !tripsState.terrain3d;
+  e.currentTarget.classList.toggle("active", tripsState.terrain3d);
+  e.currentTarget.setAttribute("aria-pressed", String(tripsState.terrain3d));
+  if (!tripsState.map || !tripsState.mapLoaded) return;
+  if (tripsState.terrain3d) {
+    enable3DTerrainSafely(tripsState.map, "trip-terrain-dem", () => tripsState.terrain3d, {});
+  } else {
+    try { tripsState.map.setTerrain(null); } catch {}
+    tripsState.map.easeTo({ pitch: 0, bearing: 0, duration: motionDuration(500) });
+  }
 });
 document.getElementById("btn-trip-toggle-area")?.addEventListener("click", () => {
   tripsState.areaOpen = !tripsState.areaOpen;

@@ -3107,10 +3107,14 @@ input[type="checkbox"] { width: 16px; height: 16px; flex-shrink: 0; }
 .trip-workspace-split { display: flex; gap: 12px; align-items: stretch; margin-bottom: 14px; }
 .trip-map-wrap { position: relative; flex: 1; min-width: 0; }
 .trip-map-wrap.hidden { display: none; }
-.trip-map { height: 390px; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.trip-map { height: var(--trip-map-height, 390px); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
 .trip-map-overlay-controls { position: absolute; top: 10px; left: 10px; z-index: 4; display: flex; gap: 6px; }
+.trip-map-resize { height: 14px; margin-top: 2px; cursor: ns-resize; border-radius: 4px; position: relative; touch-action: none; }
+.trip-map-resize::after { content: ""; position: absolute; left: 50%; top: 5px; width: 56px; height: 4px; margin-left: -28px; border-radius: 2px; background: var(--border); }
+.trip-map-resize:hover::after, .trip-map-resize:focus-visible::after { background: var(--accent, #38bdf8); }
+.trip-map-resize:focus-visible { outline: 2px solid var(--accent, #38bdf8); outline-offset: 1px; }
 .trip-map-legend { position: absolute; bottom: 10px; left: 10px; z-index: 4; display: flex; gap: 10px; flex-wrap: wrap; padding: 4px 9px; border-radius: 6px; font-size: 11.5px; background: rgba(11, 17, 22, 0.84); border: 1px solid var(--border); pointer-events: none; }
-.trip-area-panel { width: 340px; max-height: 390px; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+.trip-area-panel { width: 340px; max-height: var(--trip-map-height, 390px); display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
 .trip-area-panel.hidden { display: none; }
 .trip-area-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; padding: 10px 12px 8px; border-bottom: 1px solid var(--border); }
 .trip-area-filters { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--border); }
