@@ -1673,16 +1673,20 @@ def preview_trip_corridors(
 
 
 def _pick_default_variant(variants, rules, preferred=None):
-    """Selected variant: user's prior profile if still ok, else Balanced,
-    else first ok profile. Balanced exceeding the climb cap yields to a
+    """Selected variant: user's prior profile if still ok, else Most mapped
+    (falling back to Balanced when Most mapped converged to the same route),
+    else next ok profile. Any default exceeding the climb cap yields to a
     variant within cap."""
     ok = [v for v in variants if v.status == "ok"]
     if not ok:
-        return next((v for v in variants if v.profile == "balanced"), variants[0])
+        return next(
+            (v for v in variants if v.profile == "most_mapped"),
+            next((v for v in variants if v.profile == "balanced"), variants[0]),
+        )
     cap = rules.max_elevation_gain_m
     def within(v):
         return cap is None or v.elevation_gain_m <= cap + 1.0
-    for name in (preferred, "balanced", "least_climb", "most_mapped", "shortest"):
+    for name in (preferred, "most_mapped", "balanced", "least_climb", "shortest"):
         v = next((x for x in ok if x.profile == name), None)
         if v is not None and (within(v) or name == preferred):
             return v

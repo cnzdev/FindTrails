@@ -190,6 +190,31 @@ def test_legacy_connector_backfilled_as_balanced_variant(tmp_path, monkeypatch):
     assert len(vs) == 1 and vs[0]["profile"] == "balanced" and vs[0]["selected"]
 
 
+def test_default_selects_most_mapped_when_distinct():
+    from app.connector import ConnectorResult
+    from app.trips import _pick_default_variant
+
+    variants = [
+        ConnectorResult(status="ok", profile="balanced", profile_label="Balanced",
+                        distance_km=1.2, elevation_gain_m=40.0, on_network_pct=65.0),
+        ConnectorResult(status="ok", profile="shortest", profile_label="Shortest",
+                        distance_km=1.0, elevation_gain_m=60.0, on_network_pct=40.0),
+        ConnectorResult(status="ok", profile="least_climb", profile_label="Least climb",
+                        distance_km=1.5, elevation_gain_m=15.0, on_network_pct=80.0),
+        ConnectorResult(status="ok", profile="most_mapped", profile_label="Most mapped",
+                        distance_km=1.6, elevation_gain_m=50.0, on_network_pct=98.0),
+    ]
+    picked = _pick_default_variant(variants, ConnectorRules())
+    assert picked.profile == "most_mapped"
+    # If climb cap excludes most_mapped (50m > 30m), falls back to least_climb within cap.
+    capped = _pick_default_variant(variants, ConnectorRules(max_elevation_gain_m=30.0))
+    assert capped.profile == "least_climb"
+    # If most_mapped deduped into balanced, falls back to balanced.
+    variants[3].status = "deduped"
+    variants[3].deduped_into = "balanced"
+    assert _pick_default_variant(variants, ConnectorRules()).profile == "balanced"
+
+
 def test_frontend_variant_colors_chips_legend():
     for color in ("#c084fc", "#38bdf8", "#4ade80", "#fbbf24"):
         assert color in JS and color in HTML
