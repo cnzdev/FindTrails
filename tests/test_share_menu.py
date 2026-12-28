@@ -229,9 +229,16 @@ def test_share_trail_trip_snapshot_api(env, monkeypatch):
                       headers=AUTH).status_code == 404
     assert client.get("/api/share/../../etc/files/0", headers=AUTH).status_code in (404, 405)
 
-    # Trip multi-file with date-prefix names.
+    # Trip default share stages ONE combined .gpx file (never zipped as a multi-file archive).
     res = client.post("/api/share/stage", headers=AUTH,
-                      json={"kind": "trip", "trip_id": trip["id"], "date_prefix": True})
+                      json={"kind": "trip", "trip_id": trip["id"]})
+    assert res.status_code == 200, res.text
+    comb_files = res.json()["share"]["files"]
+    assert len(comb_files) == 1 and comb_files[0]["name"] == "Moab.gpx"
+
+    # Trip multi-file with date-prefix names remains available when combined=False.
+    res = client.post("/api/share/stage", headers=AUTH,
+                      json={"kind": "trip", "trip_id": trip["id"], "date_prefix": True, "combined": False})
     assert res.status_code == 200, res.text
     names = [f["name"] for f in res.json()["share"]["files"]]
     assert names[0] == "2027-04-11 Alpha.gpx" and names[1] == "Beta.gpx"

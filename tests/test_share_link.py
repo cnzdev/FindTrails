@@ -105,6 +105,61 @@ def test_multi_file_bundled_as_zip(env):
     assert zipfile.ZipFile(io.BytesIO(data)).namelist() == ["a.gpx", "b.gpx"]
 
 
+def test_trip_share_link_uploads_single_gpx_not_zip(env, monkeypatch):
+    import app.trips as trips
+
+    p1 = env / "a.gpx"
+    p2 = env / "b.gpx"
+    p1.write_bytes(GPX)
+    p2.write_bytes(GPX)
+    t1 = database.insert_trail({
+        "name": "Cholla", "filename": "a.gpx", "file_path": str(p1),
+        "country": "USA", "state": "Arizona", "source": "file", "source_id": "a",
+        "source_url": None, "sha256": "a", "distance_km": 2.0,
+        "elevation_gain_m": 100.0, "elevation_loss_m": 50.0, "route_type": "One-Way",
+        "difficulty": "", "activities": ["Hiking"], "gpx_date": "",
+        "min_lat": 38.57, "max_lat": 38.58, "min_lon": -109.55, "max_lon": -109.54,
+        "center_lat": 38.575, "center_lon": -109.545,
+        "start_lat": 38.57, "start_lon": -109.55, "end_lat": 38.58, "end_lon": -109.54,
+        "point_count": 2,
+        "geojson": '{"type":"LineString","coordinates":[[-109.55,38.57],[-109.54,38.58]]}',
+    })
+    t2 = database.insert_trail({
+        "name": "Summit", "filename": "b.gpx", "file_path": str(p2),
+        "country": "USA", "state": "Arizona", "source": "file", "source_id": "b",
+        "source_url": None, "sha256": "b", "distance_km": 2.0,
+        "elevation_gain_m": 100.0, "elevation_loss_m": 50.0, "route_type": "One-Way",
+        "difficulty": "", "activities": ["Hiking"], "gpx_date": "",
+        "min_lat": 38.57, "max_lat": 38.58, "min_lon": -109.55, "max_lon": -109.54,
+        "center_lat": 38.575, "center_lon": -109.545,
+        "start_lat": 38.57, "start_lon": -109.55, "end_lat": 38.58, "end_lon": -109.54,
+        "point_count": 2,
+        "geojson": '{"type":"LineString","coordinates":[[-109.55,38.57],[-109.54,38.58]]}',
+    })
+    trip = trips.create_trip("Complete Cholla")
+    trips.add_trails_to_trip(trip["id"], [t1["id"], t2["id"]])
+    c = _client()
+    staged = c.post("/api/share/stage", headers=AUTH,
+                    json={"kind": "trip", "trip_id": trip["id"]})
+    assert staged.status_code == 200, staged.text
+    sid = staged.json()["share"]["share_id"]
+    uploaded = {}
+
+    def _fake_host(name, data, expiry_h):
+        uploaded["name"] = name
+        uploaded["data"] = data
+        return {"url": "https://litter.catbox.moe/cholla.gpx", "host": "Litterbox",
+                "expiry_hours": expiry_h, "expiry_label": "Expires in 72 hours"}
+
+    monkeypatch.setattr(share_link, "HOSTS", [_fake_host])
+    r = c.post(f"/api/share/{sid}/link", headers=AUTH,
+               json={"confirm": True, "expiry_hours": 72})
+    assert r.status_code == 200, r.text
+    assert uploaded["name"] == "Complete Cholla.gpx"
+    assert not uploaded["name"].endswith(".zip")
+    assert b"<gpx" in uploaded["data"]
+
+
 def test_link_endpoint_requires_consent_and_auth(env, monkeypatch):
     manifest = stage_share_files([("trail.gpx", GPX)], title="Trail")
     sid = manifest["share_id"]

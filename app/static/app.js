@@ -7672,19 +7672,35 @@ window.openTrailShareMenu = (anchor, trailId) => {
 };
 
 function _tripShareDescriptor(trip) {
-  const datePrefix = document.getElementById("trip-date-prefix")?.checked !== false;
   return {
     title: trip.name || "Trip",
-    text: `${trip.name || "Trip"} — ${(trip.trails || []).length} trail GPX files from FindTrails`,
+    text: `${trip.name || "Trip"} (GPX from FindTrails)`,
     probeType: "application/gpx+xml",
-    fileCount: (trip.trails || []).length || 1,
-    downloadLabel: "Download .zip",
+    fileCount: 1,
+    downloadLabel: "Download GPX",
     stage: () => api("/api/share/stage", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kind: "trip", trip_id: Number(trip.id), date_prefix: datePrefix }),
+      body: JSON.stringify({ kind: "trip", trip_id: Number(trip.id), combined: true }),
     }),
-    download: () => exportTripZip(),
+    download: async () => {
+      try {
+        await authReady;
+        const res = await fetch(`/api/trips/${Number(trip.id)}/combined-gpx`, { credentials: "same-origin" });
+        if (!res.ok) throw new Error(`Download failed (${res.status})`);
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${(trip.name || "trip").replace(/[\\/:*?"<>|]+/g, "_")}.gpx`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (err) {
+        toast(`Could not download trip GPX: ${err.message || err}`, "err");
+      }
+    },
   };
 }
 

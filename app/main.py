@@ -3806,6 +3806,25 @@ def _trip_member_payload(
     return safe_gpx_filename(course_name, path.stem), out_bytes
 
 
+@app.get("/api/trips/{trip_id}/combined-gpx")
+def api_download_trip_combined_gpx(trip_id: int) -> Response:
+    from app.trips import build_trip_combined_gpx_bytes
+
+    try:
+        trip = _trip_or_404(trip_id)
+        xml_bytes, clean_title, _meta = build_trip_combined_gpx_bytes(
+            trip_id, plan_name=trip["name"]
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    safe_name = f"{clean_title}.gpx"
+    return Response(
+        content=xml_bytes,
+        media_type="application/gpx+xml",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+    )
+
+
 @app.post("/api/trips/{trip_id}/export-zip")
 def api_export_trip_zip(trip_id: int, req: TripExportRequest) -> Response:
     import tempfile
@@ -4047,6 +4066,7 @@ class ShareStageRequest(BaseModel):
     snapshot_id: str | None = None
     fmt: str | None = None
     date_prefix: bool = True
+    combined: bool = True
 
 
 def _share_payload(manifest: dict[str, Any]) -> dict[str, Any]:
@@ -4108,6 +4128,16 @@ def api_share_stage(req: ShareStageRequest) -> dict[str, Any]:
         trip = _trip_or_404(req.trip_id)
         if not trip["trails"]:
             raise HTTPException(status_code=400, detail="This trip has no trails yet")
+        if req.combined:
+            from app.trips import build_trip_combined_gpx_bytes
+
+            try:
+                xml_bytes, clean_title, _meta = build_trip_combined_gpx_bytes(
+                    req.trip_id, plan_name=trip["name"]
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+            return _stage_or_http([(f"{clean_title}.gpx", xml_bytes)], trip["name"])
         items: list[tuple[str, bytes]] = []
         missing = 0
         for member in trip["trails"]:
