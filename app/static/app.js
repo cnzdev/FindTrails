@@ -14292,11 +14292,26 @@ const TRIP_DAY_COLORS = ["#ff6b2b", "#38bdf8", "#4ade80", "#f472b6", "#facc15", 
 // Connector profile variants: distinct color per profile, name always shown
 // alongside (never color-alone). Balanced keeps the purple connector identity.
 const CONNECTOR_PROFILE_META = {
-  balanced: { label: "Balanced", color: "#c084fc" },
-  shortest: { label: "Shortest", color: "#38bdf8" },
-  least_climb: { label: "Least climb", color: "#4ade80" },
   most_mapped: { label: "Most mapped", color: "#fbbf24" },
+  balanced: { label: "Balanced", color: "#c084fc" },
+  least_climb: { label: "Least climb", color: "#4ade80" },
+  shortest: { label: "Shortest", color: "#38bdf8" },
 };
+
+function _sortConnectorVariants(variants) {
+  return [...(variants || [])].sort((a, b) => {
+    const rank = (v) => (v.profile === "most_mapped" ? 0 : v.profile === "balanced" ? 1 : 2);
+    const ra = rank(a);
+    const rb = rank(b);
+    if (ra !== rb) return ra - rb;
+    const okA = a.status === "ok" ? 0 : 1;
+    const okB = b.status === "ok" ? 0 : 1;
+    if (okA !== okB) return okA - okB;
+    const pctDiff = Number(b.on_network_pct || 0) - Number(a.on_network_pct || 0);
+    if (pctDiff !== 0) return pctDiff;
+    return String(a.profile || "").localeCompare(String(b.profile || ""));
+  });
+}
 const CONNECTOR_ACTIVITY_PRESETS = {
   hiking: { max_grade_pct: 35, allow_offtrail: true },
   bike: { max_grade_pct: 20, allow_offtrail: false },
@@ -14669,7 +14684,7 @@ function _tripConnectorLegHtml(trip, conn, legIdx, legLabel = "") {
        <button class="btn btn-sm btn-ghost" type="button" data-trip-action="edit-connector" data-leg="${Number(legIdx)}" title="Save as a custom GPX in the plan and open in the 2D/3D GPX Editor">✏ Edit</button>
        <button class="btn btn-sm btn-ghost" type="button" data-trip-action="reverse-connector" data-leg="${Number(legIdx)}" title="Reverse this connector's direction">⇄</button>`
     : "";
-  const variants = Array.isArray(conn.variants) ? conn.variants : [];
+  const variants = _sortConnectorVariants(Array.isArray(conn.variants) ? conn.variants : []);
   const chips = variants.length > 1 ? `<div class="connector-variant-chips" role="group" aria-label="Connector route options for leg ${legIdx + 1} to ${legIdx + 2}">` +
     variants.map((v) => {
       const meta = CONNECTOR_PROFILE_META[v.profile] || { label: v.profile_label || v.profile, color: "#c084fc" };
