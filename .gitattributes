@@ -1,0 +1,3 @@
+# Vendored third-party files are pinned by SHA-256 in vendor.json; never
+# rewrite their line endings on checkout (core.autocrlf would break hashes).
+app/static/vendor/** -text

@@ -141,12 +141,14 @@ def cleanup_staged_shares(now: float | None = None) -> int:
 
 
 def stage_share_files(
-    items: list[tuple[str, bytes]], title: str = ""
+    items: list[tuple[str, bytes]], title: str = "", subject: str | None = None
 ) -> dict[str, Any]:
     """Write export copies into a fresh staged share; return its manifest.
 
     ``items`` is (desired filename, bytes). Caps are enforced before
     anything is written, so a refused share leaves no partial dir.
+    ``subject`` (e.g. ``trip:12:combined``) lets share links be matched
+    to earlier uploads of the same thing for safe re-sharing.
     """
     if not items:
         raise ShareError("Nothing to share")
@@ -194,6 +196,7 @@ def stage_share_files(
             manifest = {
                 "share_id": share_id,
                 "title": str(title or "")[:300],
+                "subject": str(subject)[:120] if subject else None,
                 "created_at": time.time(),
                 "files": files,
             }

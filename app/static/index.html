@@ -18,7 +18,7 @@
         <h1>FindTrails</h1>
         <span class="subtitle" id="header-stats">Loading library...</span>
       </div>
-      <span class="pill server-pill online" id="server-pill" title="Local server connection status">● Server: Online</span>
+      <span class="pill server-pill online" id="server-pill" title="Local server connection status">● Local Server: Online</span>
     </div>
     <nav class="tabs" role="tablist" aria-label="FindTrails sections">
       <button type="button" class="tab-btn active" data-tab="map" id="tab-btn-map" role="tab" aria-selected="true" aria-controls="tab-map">My Trails</button>
@@ -89,6 +89,16 @@
         <div class="filters">
           <div class="filters-subwindow-header">
             <span class="import-subwindow-title">FILTERS</span>
+            <select id="lib-sort" class="lib-sort-select" aria-label="Sort library trails" title="Sort trails in My Trails">
+              <option value="location">Sort: Location &amp; Name</option>
+              <option value="added_desc">Sort: Date Added (Newest)</option>
+              <option value="added_asc">Sort: Date Added (Oldest)</option>
+              <option value="name_asc">Sort: Name (A → Z)</option>
+              <option value="dist_desc">Sort: Distance (Longest)</option>
+              <option value="dist_asc">Sort: Distance (Shortest)</option>
+              <option value="elev_desc">Sort: Elev Gain (Most)</option>
+              <option value="rating_desc">Sort: Rating (Highest)</option>
+            </select>
           </div>
           <div class="filters-subwindow-body">
             <input type="search" id="lib-search" aria-label="Filter library by name or place" placeholder="Filter library by name or place..." />
@@ -102,6 +112,7 @@
             </div>
             <div class="chip-bar" id="lib-chips">
               <button type="button" class="filter-chip active" aria-pressed="true" data-chip="all">All</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="custom" style="border-color:rgba(45,212,191,0.55);color:#5eead4;" title="Show trails created by you, crafted in My Trips, or modified in the editor">✦ Custom</button>
               <button type="button" class="filter-chip" aria-pressed="false" data-chip="device" style="border-color:rgba(168,85,247,0.55);color:#d8b4fe;">⌚ Device</button>
               <button type="button" class="filter-chip" aria-pressed="false" data-chip="hiking"><span class="chip-ico" data-ico="hiking"></span>Hiking</button>
               <button type="button" class="filter-chip" aria-pressed="false" data-chip="bike"><span class="chip-ico" data-ico="bike"></span>Bike</button>
@@ -154,7 +165,7 @@
           <button class="map-btn" id="btn-projection" title="Toggle 3D Globe / Flat Map">3D Globe</button>
           <button class="map-btn" id="btn-terrain" title="Toggle 3D Mountain Terrain & Tilt">3D Terrain</button>
           <button class="map-btn" id="btn-box-zoom" title="Drag a box on the map to zoom into a region (or hold Shift + Drag anytime)">⬚ Box Zoom</button>
-          <button class="map-btn drone-btn hidden" id="btn-map-drone" type="button" title="3D Satellite Drone Flyover of the selected trail">🚁 Drone Fly</button>
+          <button class="map-btn drone-btn hidden" id="btn-map-drone" type="button" title="3D Satellite Drone Chase of the selected trail">🚁 Drone Chase</button>
           <button class="map-btn" id="btn-weather" title="Overlay live RainViewer storm radar & Open-Meteo trailhead forecast">🌧 Weather</button>
           <button class="map-btn" id="btn-public-lands" title="Overlay U.S. Public Lands boundaries (BLM, USFS, NPS, State)">🏞 Public Lands</button>
           <button class="map-btn" id="btn-camp-water" title="Show public/free campsites & water sources (springs, drinking water, waterfalls)">⛺ Camp &amp; Water</button>
@@ -272,7 +283,7 @@
                 <button class="map-btn" id="btn-trip-terrain" type="button" aria-pressed="false" title="Toggle 3D Mountain Terrain &amp; Tilt (Right-drag to rotate/tilt)">3D Terrain</button>
                 <button class="map-btn" id="btn-trip-box-zoom" type="button" title="Drag a box on the map to zoom into an area (or hold Shift + Drag anytime)">⬚ Box Zoom</button>
                 <button class="map-btn" id="btn-trip-fit" type="button" title="Fit map to whole plan">⛶ Fit Plan</button>
-                <button class="map-btn drone-btn hidden" id="btn-trip-drone" type="button" title="3D Satellite Drone Flyover of the selected trail or full plan">🚁 Drone Fly</button>
+                <button class="map-btn drone-btn hidden" id="btn-trip-drone" type="button" title="3D Satellite Drone Chase of the selected trail or full plan">🚁 Drone Chase</button>
               </div>
               <div class="trip-map-legend" id="trip-map-legend">
                 <span><i class="legend-dot" style="background:#ff6b2b;"></i> Plan Trails</span>
@@ -582,6 +593,10 @@
           </div>
         </aside>
 
+        <div id="explore-sidebar-resizer" class="explore-sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize Explore trail list sidebar" aria-valuemin="220" aria-valuemax="720" aria-valuenow="268" tabindex="0" title="Drag to widen or narrow the Explore trail list (double-click to reset)">
+          <span class="trip-resizer-grip" aria-hidden="true"></span>
+        </div>
+
         <div class="explore-map-pane">
           <div id="explore-map"></div>
           <button class="map-btn explore-sidebar-reopen hidden" id="btn-explore-sidebar-open" type="button" title="Show trail list">▶ Trails</button>
@@ -595,7 +610,7 @@
           <button class="map-btn" id="btn-explore-projection" type="button">3D Globe</button>
           <button class="map-btn" id="btn-explore-terrain" type="button">3D Terrain</button>
           <button class="map-btn" id="btn-explore-box-zoom" type="button" title="Drag a box to zoom into an area">⬚ Box Zoom</button>
-          <button class="map-btn drone-btn hidden" id="btn-explore-drone" type="button" title="3D Satellite Drone Flyover of the selected trail">🚁 Drone Fly</button>
+          <button class="map-btn drone-btn hidden" id="btn-explore-drone" type="button" title="3D Satellite Drone Chase of the selected trail">🚁 Drone Chase</button>
           <button class="map-btn" id="btn-explore-weather" type="button" title="Overlay live storm radar & local forecast">🌧 Weather</button>
           <button class="map-btn" id="btn-explore-public-lands" type="button" title="Overlay U.S. Public Lands boundaries (BLM, USFS, NPS, State)">🏞 Public Lands</button>
           <button class="map-btn" id="btn-explore-camp-water" type="button" title="Show public/free campsites & water sources">⛺ Camp &amp; Water</button>
@@ -1727,13 +1742,13 @@
     <div id="bg-activity-list" class="bg-activity-list"></div>
   </div>
 
-  <!-- 3D SATELLITE DRONE FLYOVER HUD -->
-  <div id="drone-hud" class="drone-hud hidden" role="region" aria-label="Drone flyover controls">
+  <!-- 3D SATELLITE DRONE CHASE HUD -->
+  <div id="drone-hud" class="drone-hud hidden" role="region" aria-label="Drone chase controls">
     <div class="drone-hud-top">
       <span class="drone-hud-title">🚁 <strong id="drone-hud-name">Trail</strong></span>
       <span class="drone-hud-phase" id="drone-hud-phase">Preparing 3D…</span>
       <span class="drone-hud-dist muted small" id="drone-hud-dist"></span>
-      <button type="button" class="btn btn-sm btn-danger-ghost drone-hud-exit" id="btn-drone-exit" title="Stop drone flyover and restore view (Esc)">✕ Exit</button>
+      <button type="button" class="btn btn-sm btn-danger-ghost drone-hud-exit" id="btn-drone-exit" title="Stop Drone Chase and restore view (Esc)">✕ Exit</button>
     </div>
     <div class="drone-hud-controls">
       <button type="button" class="btn btn-sm btn-primary" id="btn-drone-play" title="Pause or resume flight (Space)">⏸ Pause</button>

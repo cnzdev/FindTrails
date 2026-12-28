@@ -1778,6 +1778,28 @@ def api_download_trail(
             headers=headers,
         )
 
+    from app.trips import flatten_gpx_for_external_export
+
+    raw_gpx = path.read_bytes()
+    flat_gpx = flatten_gpx_for_external_export(raw_gpx)
+    if flat_gpx != raw_gpx:
+        from urllib.parse import quote
+
+        out_name = trail["filename"]
+        ascii_fallback = "".join(
+            c if 32 <= ord(c) < 127 and c not in ('"', "\\", "\r", "\n") else "_"
+            for c in out_name
+        ) or "trail.gpx"
+        encoded_utf8 = quote(out_name, safe="")
+        return Response(
+            content=flat_gpx,
+            media_type="application/gpx+xml",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded_utf8}'
+                )
+            },
+        )
     return FileResponse(
         path=str(path),
         media_type="application/gpx+xml",
@@ -1845,7 +1867,14 @@ def api_export_trails_zip(req: ExportZipRequest) -> Response:
                 used_names.add(arc_name.lower())
 
                 if chosen == "gpx":
-                    zf.write(path, arc_name)  # streamed from disk, never fully read
+                    from app.trips import flatten_gpx_for_external_export
+
+                    raw = path.read_bytes()
+                    flat = flatten_gpx_for_external_export(raw)
+                    if flat != raw:
+                        zf.writestr(arc_name, flat)
+                    else:
+                        zf.write(path, arc_name)  # streamed from disk, never fully read
                 else:
                     raw = path.read_bytes()
                     payload = (
@@ -2326,15 +2355,23 @@ def api_send_to_usb(trail_id: int, req: SendToDeviceRequest) -> dict[str, Any]:
                  if req.include_turn_cues else src_path.name)
     capacity = _check_course_capacity(
         target_dir, devices_snapshot, [send_name], req.confirm_over_limit)
+    raw_src = src_path.read_bytes()
     data, cues, note = _course_payload(
-        src_path.read_bytes(), trail["name"], req.include_turn_cues)
+        raw_src, trail["name"], req.include_turn_cues)
     try:
         if req.include_turn_cues and not note:
             dest = _send_course_bytes(data, trail["name"], target_dir,
                                       devices_snapshot)
         else:
-            dest = copy_gpx_to_device(src_path, target_dir,
-                                      devices=devices_snapshot)
+            from app.trips import flatten_gpx_for_external_export
+
+            flat_src = flatten_gpx_for_external_export(raw_src)
+            if flat_src != raw_src:
+                dest = _send_course_bytes(flat_src, trail["name"], target_dir,
+                                          devices_snapshot)
+            else:
+                dest = copy_gpx_to_device(src_path, target_dir,
+                                          devices=devices_snapshot)
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
     except Exception as exc:
@@ -3428,9 +3465,22 @@ def _format_trip_response(trip: dict[str, Any]) -> dict[str, Any]:
 
 @app.get("/api/trips")
 def api_list_trips(include_archived: bool = Query(default=False)) -> dict[str, Any]:
+    from app.share_link import list_active_links
     from app.trips import list_trips
 
-    return {"trips": list_trips(include_archived=include_archived)}
+    active_by_trip: dict[str, dict[str, Any]] = {}
+    for link in list_active_links("trip:"):
+        subj = str(link.get("subject") or "")
+        parts = subj.split(":")
+        if len(parts) >= 2 and parts[1].isdigit():
+            tid = parts[1]
+            prev = active_by_trip.get(tid)
+            if prev is None or (link.get("expires_at") or 0) > (prev.get("expires_at") or 0):
+                active_by_trip[tid] = link
+    return {
+        "trips": list_trips(include_archived=include_archived),
+        "active_share_links": active_by_trip,
+    }
 
 
 @app.get("/api/trips/memberships")
@@ -3813,7 +3863,7 @@ def api_download_trip_combined_gpx(trip_id: int) -> Response:
     try:
         trip = _trip_or_404(trip_id)
         xml_bytes, clean_title, _meta = build_trip_combined_gpx_bytes(
-            trip_id, plan_name=trip["name"]
+            trip_id, plan_name=trip["name"], single_segment=True
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -4069,17 +4119,35 @@ class ShareStageRequest(BaseModel):
     combined: bool = True
 
 
-def _share_payload(manifest: dict[str, Any]) -> dict[str, Any]:
-    from app.share import share_capabilities
+def _share_payload(
+    manifest: dict[str, Any], paths: list[Path] | None = None
+) -> dict[str, Any]:
+    from app.share import get_staged_share, share_capabilities
+    from app.share_link import public_reusable_links
 
-    return {"share": manifest, "capabilities": share_capabilities()}
+    resolved_paths = paths
+    if resolved_paths is None:
+        found = get_staged_share(str(manifest.get("share_id") or ""))
+        resolved_paths = found[1] if found else []
+    existing = (
+        public_reusable_links(manifest, resolved_paths)
+        if resolved_paths
+        else {"exact": [], "older": []}
+    )
+    return {
+        "share": manifest,
+        "capabilities": share_capabilities(),
+        "existing_links": existing,
+    }
 
 
-def _stage_or_http(items: list[tuple[str, bytes]], title: str) -> dict[str, Any]:
+def _stage_or_http(
+    items: list[tuple[str, bytes]], title: str, subject: str | None = None
+) -> dict[str, Any]:
     from app.share import ShareError, stage_share_files
 
     try:
-        return _share_payload(stage_share_files(items, title=title))
+        return _share_payload(stage_share_files(items, title=title, subject=subject))
     except ShareError as exc:
         status = 413 if "too large" in str(exc) or "limited" in str(exc) else 400
         raise HTTPException(status_code=status, detail=str(exc))
@@ -4109,7 +4177,9 @@ def api_share_stage(req: ShareStageRequest) -> dict[str, Any]:
             raise HTTPException(status_code=400, detail="Format must be gpx, kml, or geojson")
         stem = Path(trail["filename"]).stem or trail["name"]
         if chosen == "gpx":
-            data = path.read_bytes()
+            from app.trips import flatten_gpx_for_external_export
+
+            data = flatten_gpx_for_external_export(path.read_bytes())
         else:
             from app.formats import export_gpx_as_geojson, export_gpx_as_kml
 
@@ -4121,7 +4191,11 @@ def api_share_stage(req: ShareStageRequest) -> dict[str, Any]:
             )
             if isinstance(data, str):
                 data = data.encode("utf-8")
-        return _stage_or_http([(f"{stem}.{chosen}", data)], trail["name"])
+        return _stage_or_http(
+            [(f"{stem}.{chosen}", data)],
+            trail["name"],
+            subject=f"trail:{req.trail_id}:{chosen}",
+        )
     if kind == "trip":
         if not req.trip_id:
             raise HTTPException(status_code=400, detail="trip_id is required")
@@ -4133,11 +4207,15 @@ def api_share_stage(req: ShareStageRequest) -> dict[str, Any]:
 
             try:
                 xml_bytes, clean_title, _meta = build_trip_combined_gpx_bytes(
-                    req.trip_id, plan_name=trip["name"]
+                    req.trip_id, plan_name=trip["name"], single_segment=True
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc))
-            return _stage_or_http([(f"{clean_title}.gpx", xml_bytes)], trip["name"])
+            return _stage_or_http(
+                [(f"{clean_title}.gpx", xml_bytes)],
+                trip["name"],
+                subject=f"trip:{req.trip_id}:combined",
+            )
         items: list[tuple[str, bytes]] = []
         missing = 0
         for member in trip["trails"]:
@@ -4148,7 +4226,11 @@ def api_share_stage(req: ShareStageRequest) -> dict[str, Any]:
             items.append(payload)
         if not items:
             raise HTTPException(status_code=404, detail="No matching trail files found on disk")
-        out = _stage_or_http(items, trip["name"])
+        out = _stage_or_http(
+            items,
+            trip["name"],
+            subject=f"trip:{req.trip_id}:files:{int(bool(req.date_prefix))}",
+        )
         if missing:
             out["missing"] = missing
         return out
@@ -4164,6 +4246,7 @@ def api_share_stage(req: ShareStageRequest) -> dict[str, Any]:
         return _stage_or_http(
             [(f"{base}-snapshot.{ext}", image_path.read_bytes())],
             record.get("title") or "Map Snapshot",
+            subject=f"snapshot:{req.snapshot_id}",
         )
     raise HTTPException(status_code=400, detail="kind must be trail, trip, or snapshot")
 
@@ -4250,11 +4333,12 @@ def api_share_reveal(share_id: str) -> dict[str, Any]:
 class ShareLinkRequest(BaseModel):
     expiry_hours: int = 72
     confirm: bool = False
+    force_new: bool = False
 
 
 @app.post("/api/share/{share_id}/link")
 def api_share_link(share_id: str, req: ShareLinkRequest) -> dict[str, Any]:
-    """Upload a staged share to a free no-account host; return link+QR.
+    """Upload a staged share to a free no-account host (or reuse a live exact match); return link+QR.
 
     Explicit consent only: the UI consent dialog sets confirm=true
     after disclosing the third-party upload, anyone-with-link
@@ -4267,10 +4351,35 @@ def api_share_link(share_id: str, req: ShareLinkRequest) -> dict[str, Any]:
         )
     manifest, paths = _staged_or_404(share_id)
     from app.share import ShareError
-    from app.share_link import create_share_link
+    from app.share_link import create_or_reuse_share_link
 
     try:
-        return create_share_link(manifest, paths, expiry_h=req.expiry_hours)
+        return create_or_reuse_share_link(
+            manifest, paths, expiry_h=req.expiry_hours, force_new=req.force_new
+        )
     except ShareError as exc:
         status = 413 if "Too large" in str(exc) else 502
         raise HTTPException(status_code=status, detail=str(exc))
+
+
+@app.get("/api/share/links")
+def api_list_share_links(
+    subject_prefix: str = Query(default=""),
+) -> dict[str, Any]:
+    from app.share_link import list_active_links
+
+    return {"links": list_active_links(subject_prefix=subject_prefix)}
+
+
+@app.post("/api/share/links/{link_id}/verify")
+def api_verify_share_link(link_id: str) -> dict[str, Any]:
+    from app.share_link import verify_or_forget_link
+
+    return verify_or_forget_link(link_id)
+
+
+@app.delete("/api/share/links/{link_id}")
+def api_forget_share_link(link_id: str) -> dict[str, Any]:
+    from app.share_link import forget_link
+
+    return {"status": "forgotten", "deleted": forget_link(link_id)}

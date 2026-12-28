@@ -140,12 +140,13 @@ def test_list_slim_fields_etag_304_and_invalidation(db):
     trail = json.loads(resp.body)["trails"][0]
     for dropped in ("filename", "file_path", "source_id", "source_url", "sha256",
                     "end_lat", "end_lon", "center_lat", "center_lon",
-                    "point_count", "created_at"):
+                    "point_count"):
         assert dropped not in trail
     for kept in ("id", "name", "country", "state", "source", "distance_km",
                  "elevation_gain_m", "route_type", "difficulty", "activities",
                  "gpx_date", "user_rating", "notes", "min_lat", "max_lat",
-                 "min_lon", "max_lon", "start_lat", "start_lon"):
+                 "min_lon", "max_lon", "start_lat", "start_lon",
+                 "is_custom", "created_at"):
         assert kept in trail
     # Internal callers still get the full record.
     assert db.list_trails()[0]["file_path"] == "/tmp/alpha.gpx"

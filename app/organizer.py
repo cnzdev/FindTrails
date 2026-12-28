@@ -357,7 +357,11 @@ def ingest_gpx_bytes(
 
 
 def replace_trail_gpx_bytes(
-    trail_id: int, data: bytes, override_name: str | None = None
+    trail_id: int,
+    data: bytes,
+    override_name: str | None = None,
+    *,
+    mark_custom: bool = True,
 ) -> IngestResult:
     """Overwrite an existing library trail's GPX in place (editor Save).
 
@@ -411,6 +415,7 @@ def replace_trail_gpx_bytes(
             "end_lat": parsed.end_lat,
             "end_lon": parsed.end_lon,
             "point_count": parsed.point_count,
+            "is_custom": 1 if mark_custom else 0,
             "geojson": parsed.geojson_str,
         }
         atomic_replace_with_backup(path, data)

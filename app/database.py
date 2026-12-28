@@ -4,9 +4,18 @@ import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Iterator
 
 from app.config import DB_PATH, DATA_DIR
+
+CUSTOM_TRAIL_SOURCES: frozenset[str] = frozenset(
+    {"edited", "planned_trip", "connector", "custom", "created", "drawn"}
+)
+
+
+def is_custom_source(source: str | None) -> bool:
+    return str(source or "").strip().lower() in CUSTOM_TRAIL_SOURCES
 
 
 def _connect() -> sqlite3.Connection:
@@ -70,6 +79,7 @@ def init_db() -> None:
                 end_lat REAL NOT NULL,
                 end_lon REAL NOT NULL,
                 point_count INTEGER NOT NULL DEFAULT 0,
+                is_custom INTEGER NOT NULL DEFAULT 0,
                 geojson TEXT NOT NULL,
                 created_at TEXT NOT NULL
             )
@@ -107,6 +117,29 @@ def init_db() -> None:
             conn.execute("ALTER TABLE trails ADD COLUMN difficulty TEXT NOT NULL DEFAULT ''")
         if "activities" not in cols:
             conn.execute("ALTER TABLE trails ADD COLUMN activities TEXT NOT NULL DEFAULT '[]'")
+        had_is_custom = "is_custom" in cols
+        if not had_is_custom:
+            conn.execute("ALTER TABLE trails ADD COLUMN is_custom INTEGER NOT NULL DEFAULT 0")
+        conn.execute(
+            "UPDATE trails SET is_custom = 1 "
+            "WHERE is_custom = 0 AND LOWER(source) IN "
+            "('edited', 'planned_trip', 'connector', 'custom', 'created', 'drawn')"
+        )
+        if not had_is_custom:
+            edited_ids: list[tuple[int]] = []
+            for r in conn.execute(
+                "SELECT id, file_path FROM trails WHERE is_custom = 0"
+            ).fetchall():
+                try:
+                    fp = r["file_path"]
+                    if fp and Path(fp).is_file():
+                        head = Path(fp).read_bytes()[:4096]
+                        if b"Edited GPX (base:" in head or b"<trail_origin>" in head:
+                            edited_ids.append((int(r["id"]),))
+                except OSError:
+                    pass
+            if edited_ids:
+                conn.executemany("UPDATE trails SET is_custom = 1 WHERE id = ?", edited_ids)
 
         conn.execute(
             """
@@ -392,6 +425,8 @@ def _row_to_dict(row: sqlite3.Row, include_geojson: bool = False) -> dict[str, A
     item = dict(row)
     if "activities" in item:
         item["activities"] = _parse_activities(item["activities"])
+    if "is_custom" in item:
+        item["is_custom"] = bool(item["is_custom"]) or is_custom_source(item.get("source"))
     if include_geojson:
         item["geojson"] = json.loads(item["geojson"])
     else:
@@ -504,18 +539,19 @@ def insert_trail(record: dict[str, Any]) -> dict[str, Any]:
                 distance_km, elevation_gain_m, elevation_loss_m, route_type, difficulty, activities, gpx_date,
                 min_lat, max_lat, min_lon, max_lon,
                 center_lat, center_lon, start_lat, start_lon, end_lat, end_lon,
-                point_count, geojson, created_at
+                point_count, is_custom, geojson, created_at
             ) VALUES (
                 :name, :filename, :file_path, :country, :state,
                 :source, :source_id, :source_url, :sha256,
                 :distance_km, :elevation_gain_m, :elevation_loss_m, :route_type, :difficulty, :activities, :gpx_date,
                 :min_lat, :max_lat, :min_lon, :max_lon,
                 :center_lat, :center_lon, :start_lat, :start_lon, :end_lat, :end_lon,
-                :point_count, :geojson, :created_at
+                :point_count, :is_custom, :geojson, :created_at
             )
             """,
             {**record, "difficulty": record.get("difficulty") or "",
              "activities": json.dumps(_parse_activities(record.get("activities"))),
+             "is_custom": 1 if (record.get("is_custom") or is_custom_source(record.get("source"))) else 0,
              "created_at": now},
         )
         trail_id = cur.lastrowid
@@ -529,19 +565,19 @@ _TRAIL_COLUMNS = (
     "id, name, filename, file_path, country, state, source, source_id, source_url, "
     "sha256, distance_km, elevation_gain_m, elevation_loss_m, route_type, difficulty, activities, gpx_date, "
     "user_rating, notes, min_lat, max_lat, min_lon, max_lon, center_lat, center_lon, "
-    "start_lat, start_lon, end_lat, end_lon, point_count, created_at"
+    "start_lat, start_lon, end_lat, end_lon, point_count, is_custom, created_at"
 )
 _TRAIL_COLUMNS_GEOJSON = _TRAIL_COLUMNS + ", geojson"
 # API list payload: only fields the frontend list consumers read (audited
 # in app.js: rows/filters/drawer/send/trip-picker/snapshot). Dropped:
 # filename, file_path, source_id, source_url, sha256, end_lat/lon,
-# center_lat/lon, point_count, created_at -- full record stays available
+# center_lat/lon, point_count -- full record stays available
 # at GET /api/trails/{id}; internal list_trails callers keep "full".
 _TRAIL_COLUMNS_LIST = (
     "id, name, country, state, source, distance_km, elevation_gain_m, "
     "elevation_loss_m, route_type, difficulty, activities, gpx_date, "
     "user_rating, notes, min_lat, max_lat, min_lon, max_lon, "
-    "start_lat, start_lon"
+    "start_lat, start_lon, is_custom, created_at"
 )
 # Map geometry payload: point features need id (+device flag derived
 # from source), line features id/name/device; popup/hover stats resolve
@@ -806,7 +842,8 @@ def update_trail_from_scan(trail_id: int, record: dict[str, Any]) -> None:
                 min_lat = ?, max_lat = ?, min_lon = ?, max_lon = ?,
                 center_lat = ?, center_lon = ?,
                 start_lat = ?, start_lon = ?, end_lat = ?, end_lon = ?,
-                point_count = ?, geojson = ?
+                point_count = ?, is_custom = CASE WHEN ? = 1 THEN 1 ELSE is_custom END,
+                geojson = ?
             WHERE id = ?
             """,
             (
@@ -816,7 +853,8 @@ def update_trail_from_scan(trail_id: int, record: dict[str, Any]) -> None:
                 record["min_lat"], record["max_lat"], record["min_lon"], record["max_lon"],
                 record["center_lat"], record["center_lon"],
                 record["start_lat"], record["start_lon"], record["end_lat"], record["end_lon"],
-                record["point_count"], record["geojson"], trail_id,
+                record["point_count"], 1 if record.get("is_custom") else 0,
+                record["geojson"], trail_id,
             ),
         )
 

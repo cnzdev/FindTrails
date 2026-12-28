@@ -159,9 +159,13 @@ def test_clipboard_linux_honest_unsupported():
 
 
 def test_reveal_command_per_os():
-    one = [Path("/tmp/shares/x/a.gpx")]
+    # Use PurePosixPath for macOS/Linux cases so the test is host-OS independent
+    # (a plain Path("/tmp/...") renders with backslashes when run on Windows).
+    from pathlib import PurePosixPath
+
+    one = [PurePosixPath("/tmp/shares/x/a.gpx")]
     assert share.reveal_command(one, "darwin") == ["open", "-R", "/tmp/shares/x/a.gpx"]
-    assert share.reveal_command(one + [Path("/tmp/shares/x/b.gpx")], "darwin") == \
+    assert share.reveal_command(one + [PurePosixPath("/tmp/shares/x/b.gpx")], "darwin") == \
         ["open", "/tmp/shares/x"]
     win = share.reveal_command([Path(r"C:\shares\x\a.gpx")], "win32")
     assert win[0] == "explorer" and win[1].startswith("/select,")

@@ -52,6 +52,58 @@ def test_explore_sidebar_three_sections():
     assert ".explore-section-trips" in CSS
     assert ".explore-section-library" in CSS
     assert ".explore-section-other" in CSS
+    # Delete (trash) button on My Trips & My Trails rows in Explore + resizable Explore left sidebar.
+    assert 'data-action="delete-explore-trail"' in JS
+    assert "window.deleteExploreTrail" in JS
+    assert 'id="explore-sidebar-resizer"' in HTML and 'role="separator"' in HTML
+    assert "findtrails.exploreSidebarWidth" in JS and "_applyExploreSidebarWidth" in JS
+    assert ".explore-sidebar-resizer" in CSS
+
+
+def test_library_sidebar_groups_moveable_popups_and_local_server_badge():
+    import gpxpy
+    from app.trips import flatten_gpx_for_external_export
+
+    # 1) Local Server badge rename
+    assert "● Local Server: Online" in HTML
+    assert "● Local Server: Online" in JS
+    assert "● Local Server: Reconnecting…" in JS
+    assert "● Local Server: Offline" in JS
+    assert "● Server:" not in HTML and "● Server:" not in JS
+
+    # 2) My Trails left sidebar split into My Trips & My Trails sections
+    assert "function _isLibraryTripTrail" in JS
+    assert 'renderLibSection("trips", "My Trips"' in JS
+    assert 'renderLibSection("library", "My Trails"' in JS
+    assert "data-lib-section-toggle" in JS
+    assert ".lib-list-section" in CSS
+
+    # 3) Moveable map popups across all maps
+    assert "function _initDraggableMapPopups" in JS
+    assert ".maplibregl-popup.popup-moved .maplibregl-popup-tip" in CSS
+    assert ".maplibregl-popup.popup-dragging .maplibregl-popup-content" in CSS
+
+    # 4) Flattening a custom multi-segment GPX without waypoints injects <wpt> transition markers
+    multi_custom = (
+        b'<?xml version="1.0" encoding="UTF-8"?>'
+        b'<gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1">'
+        b"<trk><name>Custom Linkup</name>"
+        b"<trkseg><extensions><trail_origin>original</trail_origin></extensions>"
+        b'<trkpt lat="33.500" lon="-112.000"><ele>400</ele></trkpt>'
+        b'<trkpt lat="33.505" lon="-111.995"><ele>450</ele></trkpt></trkseg>'
+        b"<trkseg><extensions><trail_origin>connector</trail_origin></extensions>"
+        b'<trkpt lat="33.505" lon="-111.995"><ele>450</ele></trkpt>'
+        b'<trkpt lat="33.510" lon="-111.990"><ele>495</ele></trkpt></trkseg>'
+        b"</trk></gpx>"
+    )
+    flat = flatten_gpx_for_external_export(multi_custom)
+    parsed = gpxpy.parse(flat.decode("utf-8"))
+    assert len(parsed.tracks[0].segments) == 1
+    assert len(parsed.tracks[0].segments[0].points) == 3
+    wpt_names = [w.name for w in parsed.waypoints]
+    assert "Start: Custom Linkup" in wpt_names
+    assert "Segment #2: Connector" in wpt_names
+    assert "Finish: Custom Linkup" in wpt_names
 
 
 def test_drone_flyover_wiring_and_pose_math():
@@ -74,6 +126,7 @@ def test_drone_flyover_wiring_and_pose_math():
         assert f'id="{el_id}"' in HTML
     assert ".drone-hud" in CSS and ".map-btn.drone-btn" in CSS
     assert ".drone-active .maplibregl-popup" in CSS
+    assert "🚁 Drone Chase" in HTML and "Drone Fly" not in HTML and "Drone Fly" not in JS
     assert "function startDroneFlight" in JS and "function stopDroneFlight" in JS
     assert "drone-active" in JS and "smoothedCenter" in JS
     # Switching trails mid-drone must restore pre-drone state without flying back to the old trail.

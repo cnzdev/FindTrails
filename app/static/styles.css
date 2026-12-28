@@ -275,9 +275,17 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 7px 10px;
+  gap: 8px;
+  padding: 5px 10px;
   background: rgba(30, 41, 52, 0.6);
   border-bottom: 1px solid rgba(42, 54, 66, 0.7);
+}
+.lib-sort-select {
+  width: auto;
+  max-width: 195px;
+  padding: 3px 8px;
+  font-size: 11.5px;
+  border-radius: 6px;
 }
 .filters-subwindow-body {
   padding: 8px;
@@ -692,6 +700,11 @@ input:focus, select:focus {
   border-color: rgba(168, 85, 247, 0.6);
   background: rgba(168, 85, 247, 0.18);
   color: #e9d5ff;
+}
+.mini-tag.custom-badge {
+  border-color: rgba(45, 212, 191, 0.58);
+  background: rgba(45, 212, 191, 0.16);
+  color: #5eead4;
 }
 
 .device-trails-list {
@@ -1190,6 +1203,14 @@ input:focus, select:focus {
   border-radius: var(--radius) !important;
   padding: 12px !important;
   min-width: 240px;
+  cursor: grab;
+}
+.maplibregl-popup.popup-dragging .maplibregl-popup-content {
+  cursor: grabbing;
+  user-select: none;
+}
+.maplibregl-popup.popup-moved .maplibregl-popup-tip {
+  visibility: hidden;
 }
 
 .maplibregl-popup-close-button {
@@ -2136,7 +2157,8 @@ input:focus, select:focus {
 
 .explore-sidebar {
   width: 268px;
-  min-width: 240px;
+  min-width: 220px;
+  max-width: 65%;
   height: 100%;
   background: rgba(15, 20, 25, 0.94);
   border-right: 1px solid var(--border);
@@ -2144,6 +2166,40 @@ input:focus, select:focus {
   flex-direction: column;
   flex-shrink: 0;
   z-index: 10;
+}
+
+.explore-sidebar-resizer {
+  width: 8px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(15, 20, 25, 0.9);
+  border-right: 1px solid rgba(42, 54, 66, 0.65);
+  user-select: none;
+  touch-action: none;
+  z-index: 11;
+}
+.explore-sidebar-resizer .trip-resizer-grip {
+  width: 3px;
+  height: 42px;
+  border-radius: 999px;
+  background: var(--border);
+  transition: background 0.15s, height 0.15s, width 0.15s;
+}
+.explore-sidebar-resizer:hover .trip-resizer-grip,
+.explore-sidebar-resizer:focus-visible .trip-resizer-grip,
+.explore-sidebar-resizer.dragging .trip-resizer-grip {
+  background: #38bdf8;
+  height: 64px;
+  width: 4px;
+}
+.explore-sidebar-resizer:focus-visible {
+  outline: none;
+}
+.explore-sidebar-resizer.hidden {
+  display: none;
 }
 
 .explore-sidebar-header {
@@ -2204,6 +2260,14 @@ input:focus, select:focus {
   display: flex;
   flex-direction: column;
   gap: 5px;
+}
+.lib-list-section {
+  flex-shrink: 0;
+}
+.lib-section-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 .explore-list-section.is-empty {
   opacity: 0.65;
@@ -3137,7 +3201,8 @@ input[type="checkbox"] { width: 16px; height: 16px; flex-shrink: 0; }
   .map-unavailable { padding-top: 120px; justify-content: flex-start; }
   .map-wrap { flex: 1; min-height: 0; }
   .explore-wrap { flex-direction: column; }
-  .explore-sidebar { width: 100% !important; min-width: 0; height: auto; max-height: 42%; }
+  .explore-sidebar { width: 100% !important; max-width: none; min-width: 0; height: auto; max-height: 42%; }
+  .explore-sidebar-resizer { display: none !important; }
   .modal-backdrop { padding: 8px; }
   .modal-card { max-height: calc(100dvh - 16px); padding: 12px; }
   .snapshot-actions, .editor-save-bar { bottom: -12px; }
@@ -3267,7 +3332,10 @@ input[type="checkbox"] { width: 16px; height: 16px; flex-shrink: 0; }
 .trip-card { cursor: pointer; }
 .trip-card:hover, .trip-card:focus-visible { border-color: var(--accent, #38bdf8); outline: none; }
 .trip-card.archived { opacity: 0.6; }
-.trip-card-title { font-weight: 700; font-size: 16px; margin-bottom: 4px; }
+.trip-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 4px; }
+.trip-card-title { font-weight: 700; font-size: 16px; margin-bottom: 0; min-width: 0; }
+.trip-card-share-btn { flex-shrink: 0; }
+.trip-live-link-badge { background: rgba(34, 197, 94, 0.16); color: #4ade80; border: 1px solid rgba(74, 222, 128, 0.35); vertical-align: middle; }
 .trip-card-stats { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px; font-size: 13px; }
 .trip-card-notes { color: var(--muted); font-size: 13px; margin: 8px 0 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .trip-detail-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin: 0 0 8px; }
@@ -3532,13 +3600,18 @@ input[type="checkbox"] { width: 16px; height: 16px; flex-shrink: 0; }
 .share-link-url { flex: 1; min-width: 0; padding: 7px 9px; border-radius: 7px; border: 1px solid var(--border, #334155); background: var(--bg, #0b1116); color: inherit; }
 .share-link-meta { font-size: 12px; color: var(--muted, #94a3b8); }
 .share-link-error { color: #f87171; font-size: 13px; }
-.share-link-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.share-link-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+.share-link-actions .share-link-forget { margin-right: auto; }
+.share-link-reuse-banner { font-size: 12.5px; line-height: 1.4; padding: 8px 10px; border-radius: 8px; margin: 0 0 10px; text-align: left; }
+.share-link-reuse-banner.ok { background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(74, 222, 128, 0.38); color: #bbf7d0; }
+.share-link-reuse-banner.warn { background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(251, 191, 36, 0.4); color: #fde68a; }
+.share-link-older-notice { font-size: 12.5px; line-height: 1.45; padding: 8px 10px; border-radius: 8px; margin: 0 0 10px; background: rgba(245, 158, 11, 0.13); border: 1px solid rgba(251, 191, 36, 0.38); color: #fde68a; }
 .share-link-dialog .hidden { display: none; }
 
 .share-link-btnrow { display: flex; gap: 8px; justify-content: center; margin-top: 10px; flex-wrap: wrap; }
 .share-link-hint { font-size: 12px; color: var(--muted, #94a3b8); }
 
-/* ==================== 3D SATELLITE DRONE FLYOVER ==================== */
+/* ==================== 3D SATELLITE DRONE CHASE ==================== */
 .drone-active .maplibregl-popup {
   display: none !important;
 }

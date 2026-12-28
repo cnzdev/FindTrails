@@ -2147,15 +2147,180 @@ def _extract_member_gpx_points(member: dict[str, Any]) -> list[gpxpy.gpx.GPXTrac
     return pts
 
 
+def _append_joined_points(
+    dest: list[gpxpy.gpx.GPXTrackPoint],
+    incoming: list[gpxpy.gpx.GPXTrackPoint],
+) -> None:
+    """Append ``incoming`` track points onto ``dest``, deduplicating an
+    identical (< 1.0 m) seam vertex where one segment ends and the next begins."""
+    if not incoming:
+        return
+    start_idx = 0
+    if dest:
+        prev = dest[-1]
+        first = incoming[0]
+        if haversine_m(prev.latitude, prev.longitude, first.latitude, first.longitude) < 1.0:
+            if prev.elevation is None and first.elevation is not None:
+                prev.elevation = first.elevation
+            start_idx = 1
+    for p in incoming[start_idx:]:
+        dest.append(p)
+
+
+def flatten_gpx_for_external_export(raw_bytes: bytes) -> bytes:
+    """Ensure GPX exported/shared to external apps (Garmin Connect, watches,
+    Komoot, Strava, etc.) uses ONE continuous ``<trkseg>`` per ``<trk>`` and
+    omits internal ``<trail_origin>`` tags.
+
+    Garmin Connect Mobile's GPX Course importer only reads ``segments[0]`` of
+    a ``<trk>`` and silently drops later ``<trkseg>`` blocks. Single-segment
+    files without ``<trail_origin>`` are returned byte-for-byte untouched.
+    """
+    if raw_bytes.count(b"<trkseg") <= 1 and b"trail_origin" not in raw_bytes:
+        return raw_bytes
+    try:
+        try:
+            text = raw_bytes.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw_bytes.decode("latin-1")
+        parsed = gpxpy.parse(text)
+    except Exception:
+        return raw_bytes
+
+    def _strip_internal_ext(exts: list[Any] | None) -> list[Any]:
+        if not exts:
+            return []
+        kept: list[Any] = []
+        for ext in exts:
+            tag = str(getattr(ext, "tag", "") or "")
+            local = tag.rsplit("}", 1)[-1] if "}" in tag else tag
+            if local != "trail_origin":
+                kept.append(ext)
+        return kept
+
+    parsed.extensions = _strip_internal_ext(getattr(parsed, "extensions", None))
+    changed = False
+    for trk in parsed.tracks:
+        new_trk_ext = _strip_internal_ext(getattr(trk, "extensions", None))
+        if len(new_trk_ext) != len(getattr(trk, "extensions", None) or []):
+            changed = True
+        trk.extensions = new_trk_ext
+
+        non_empty = [seg for seg in trk.segments if seg.points]
+        seg_origins: list[str] = []
+        for seg in non_empty:
+            origin_label = "original"
+            for ext in getattr(seg, "extensions", None) or []:
+                tag = str(getattr(ext, "tag", "") or "")
+                local = tag.rsplit("}", 1)[-1] if "}" in tag else tag
+                if local == "trail_origin" and getattr(ext, "text", None):
+                    origin_label = str(ext.text).strip().lower()
+            seg_origins.append(origin_label)
+            cleaned = _strip_internal_ext(getattr(seg, "extensions", None))
+            if len(cleaned) != len(getattr(seg, "extensions", None) or []):
+                changed = True
+            seg.extensions = cleaned
+
+        if len(non_empty) <= 1:
+            if len(non_empty) != len(trk.segments):
+                trk.segments = non_empty
+                changed = True
+            continue
+
+        # If a custom/edited multi-segment trail has no waypoints yet, add <wpt>
+        # markers at segment transitions so apps that display GPX waypoints
+        # (Hiiker, Gaia, CalTopo, Garmin Explore) mark each segment boundary.
+        if not parsed.waypoints:
+            trk_title = (trk.name or parsed.name or "Trail").strip()
+            p0 = non_empty[0].points[0]
+            parsed.waypoints.append(
+                gpxpy.gpx.GPXWaypoint(
+                    latitude=float(p0.latitude),
+                    longitude=float(p0.longitude),
+                    elevation=float(p0.elevation) if p0.elevation is not None else None,
+                    name=f"Start: {trk_title}",
+                    symbol="Flag, Green",
+                )
+            )
+            for s_idx in range(1, len(non_empty)):
+                sp = non_empty[s_idx].points[0]
+                kind = seg_origins[s_idx] if s_idx < len(seg_origins) else "segment"
+                kind_pretty = {
+                    "connector": "Connector",
+                    "modified": "Modified Section",
+                    "added": "Added Section",
+                    "original": "Trail Segment",
+                }.get(kind, "Segment")
+                parsed.waypoints.append(
+                    gpxpy.gpx.GPXWaypoint(
+                        latitude=float(sp.latitude),
+                        longitude=float(sp.longitude),
+                        elevation=float(sp.elevation) if sp.elevation is not None else None,
+                        name=f"Segment #{s_idx + 1}: {kind_pretty}",
+                        symbol="Crossing" if kind == "connector" else "Flag, Blue",
+                    )
+                )
+            p_last = non_empty[-1].points[-1]
+            parsed.waypoints.append(
+                gpxpy.gpx.GPXWaypoint(
+                    latitude=float(p_last.latitude),
+                    longitude=float(p_last.longitude),
+                    elevation=float(p_last.elevation) if p_last.elevation is not None else None,
+                    name=f"Finish: {trk_title}",
+                    symbol="Flag, Red",
+                )
+            )
+
+        merged_pts: list[gpxpy.gpx.GPXTrackPoint] = []
+        for seg in non_empty:
+            cloned = [
+                gpxpy.gpx.GPXTrackPoint(
+                    latitude=float(p.latitude),
+                    longitude=float(p.longitude),
+                    elevation=float(p.elevation) if p.elevation is not None else None,
+                    time=p.time,
+                )
+                for p in seg.points
+            ]
+            _append_joined_points(merged_pts, cloned)
+
+        # If spliced segments mix timed and untimed points (or regress in time),
+        # clear timestamps so Garmin Connect treats it cleanly as a planned course.
+        if merged_pts:
+            all_timed = all(p.time is not None for p in merged_pts)
+            monotonic = all_timed and all(
+                merged_pts[i].time >= merged_pts[i - 1].time  # type: ignore[operator]
+                for i in range(1, len(merged_pts))
+            )
+            if not monotonic and any(p.time is not None for p in merged_pts):
+                for p in merged_pts:
+                    p.time = None
+
+        merged_seg = gpxpy.gpx.GPXTrackSegment()
+        merged_seg.points = merged_pts
+        trk.segments = [merged_seg]
+        changed = True
+
+    if not changed:
+        return raw_bytes
+    return parsed.to_xml().encode("utf-8")
+
+
 def build_trip_combined_gpx_bytes(
-    trip_id: int, plan_name: str | None = None
+    trip_id: int,
+    plan_name: str | None = None,
+    *,
+    single_segment: bool = False,
 ) -> tuple[bytes, str, dict[str, int]]:
     """Construct the Super-Set GPX XML bytes for ``trip_id``.
 
-    Includes:
-    - ``<trail_origin>original</trail_origin>`` segments for real trails
-    - ``<trail_origin>connector</trail_origin>`` segments for app-created connectors
-    - Distinct ``<wpt>`` markers at real trail starts/ends and connector transitions.
+    When ``single_segment=False`` (internal library save for FindTrails' GPX
+    Editor), preserves separate ``<trkseg>`` blocks tagged with
+    ``<trail_origin>original|connector</trail_origin>``.
+    When ``single_segment=True`` (external Share / Download GPX), merges all
+    trails and connectors into ONE continuous ``<trkseg>`` with pure GPX 1.1
+    markup so Garmin Connect Mobile, Hiiker, watches, and route importers all
+    display the entire multi-segment trip.
     """
     trip = get_trip(trip_id, include_geojson=True)
     if not trip:
@@ -2176,6 +2341,7 @@ def build_trip_combined_gpx_bytes(
 
     real_seg_count = 0
     conn_seg_count = 0
+    merged_single_pts: list[gpxpy.gpx.GPXTrackPoint] = []
 
     for idx, member in enumerate(trails):
         pts = _extract_member_gpx_points(member)
@@ -2189,13 +2355,16 @@ def build_trip_combined_gpx_bytes(
             dir_notes.append("reversed direction")
         dir_suffix = f" ({', '.join(dir_notes)})" if dir_notes else ""
 
-        gseg = gpxpy.gpx.GPXTrackSegment()
-        ext_origin = ET.Element("trail_origin")
-        ext_origin.text = "original"
-        gseg.extensions.append(ext_origin)
-        for p in pts:
-            gseg.points.append(p)
-        trk.segments.append(gseg)
+        if single_segment:
+            _append_joined_points(merged_single_pts, pts)
+        else:
+            gseg = gpxpy.gpx.GPXTrackSegment()
+            ext_origin = ET.Element("trail_origin")
+            ext_origin.text = "original"
+            gseg.extensions.append(ext_origin)
+            for p in pts:
+                gseg.points.append(p)
+            trk.segments.append(gseg)
         real_seg_count += 1
 
         p_start = pts[0]
@@ -2252,22 +2421,27 @@ def build_trip_combined_gpx_bytes(
                         ),
                     )
                 )
-                cseg = gpxpy.gpx.GPXTrackSegment()
-                cext = ET.Element("trail_origin")
-                cext.text = "connector"
-                cseg.extensions.append(cext)
+                cpts: list[gpxpy.gpx.GPXTrackPoint] = []
                 for cpt in ccoords:
                     if isinstance(cpt, (list, tuple)) and len(cpt) >= 2:
                         cele = float(cpt[2]) if len(cpt) >= 3 and cpt[2] is not None else None
-                        cseg.points.append(
+                        cpts.append(
                             gpxpy.gpx.GPXTrackPoint(
                                 latitude=float(cpt[1]),
                                 longitude=float(cpt[0]),
                                 elevation=cele,
                             )
                         )
-                if len(cseg.points) >= 2:
-                    trk.segments.append(cseg)
+                if len(cpts) >= 2:
+                    if single_segment:
+                        _append_joined_points(merged_single_pts, cpts)
+                    else:
+                        cseg = gpxpy.gpx.GPXTrackSegment()
+                        cext = ET.Element("trail_origin")
+                        cext.text = "connector"
+                        cseg.extensions.append(cext)
+                        cseg.points.extend(cpts)
+                        trk.segments.append(cseg)
                     conn_seg_count += 1
             else:
                 gap_reason = (leg_conn or {}).get("summary") or "Unconnected gap to next trail."
@@ -2292,6 +2466,11 @@ def build_trip_combined_gpx_bytes(
                     description=f"Plan finish at end of real trail '{member['name']}'{dir_suffix}.",
                 )
             )
+
+    if single_segment and len(merged_single_pts) >= 2:
+        only_seg = gpxpy.gpx.GPXTrackSegment()
+        only_seg.points = merged_single_pts
+        trk.segments = [only_seg]
 
     if not trk.segments:
         raise ValueError("Selected trails had no valid track coordinates to export")

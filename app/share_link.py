@@ -21,7 +21,14 @@ third-party QR service ever sees the link.
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
+import json
+import os
+import tempfile
+import threading
+import time
+import uuid
 import zipfile
 from pathlib import Path
 from typing import Any, Callable
@@ -200,3 +207,269 @@ def qr_svg_data_uri(url: str) -> str:
         buf, kind="svg", scale=6, border=2, dark="#0f172a", light="#ffffff"
     )
     return "data:image/svg+xml;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+# ------------------------------------------------------- re-share registry
+# Every successful upload is remembered locally (URL, host, expiry, and a
+# content fingerprint of exactly what was uploaded). Re-opening "Share link"
+# for the SAME content offers the still-live link instead of uploading the
+# GPS data to a third party again; if the subject (trip/trail) changed since,
+# the old link is flagged as pointing to an OLDER version. Nothing here talks
+# to the network except the optional liveness probe below.
+
+LINKS_FILE: Path | None = None  # tests may override; default lives beside shares/
+REUSE_MIN_REMAINING_S = 15 * 60  # never offer a link about to die
+GOFILE_ASSUMED_TTL_S = 9 * 24 * 3600  # Gofile: ~10 days w/o download; be conservative
+MAX_LINK_RECORDS = 300
+LIVENESS_TIMEOUT_S = 4.0
+_REG_LOCK = threading.Lock()
+
+
+def _links_file() -> Path:
+    if LINKS_FILE is not None:
+        return LINKS_FILE
+    from app import share as _share
+
+    return Path(_share.SHARES_DIR).parent / "share_links.json"
+
+
+def staged_content_hash(manifest: dict[str, Any], paths: list[Path]) -> str:
+    """Deterministic fingerprint of a staged share's files (names + bytes).
+
+    Hashes the staged files rather than the upload bundle, because a .zip
+    bundle embeds timestamps and would never match across re-shares.
+    """
+    h = hashlib.sha256()
+    for entry, path in zip(manifest.get("files") or [], paths):
+        h.update(str(entry.get("name") or "").encode("utf-8"))
+        h.update(b"\0")
+        h.update(hashlib.sha256(path.read_bytes()).digest())
+    return h.hexdigest()
+
+
+def _load_records() -> list[dict[str, Any]]:
+    try:
+        data = json.loads(_links_file().read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    recs = data.get("links") if isinstance(data, dict) else None
+    return [r for r in (recs or []) if isinstance(r, dict) and r.get("id") and r.get("url")]
+
+
+def _save_records(records: list[dict[str, Any]]) -> None:
+    path = _links_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix="share_links.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"version": 1, "links": records[-MAX_LINK_RECORDS:]}, fh)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _alive(rec: dict[str, Any], now: float, margin_s: float = 0.0) -> bool:
+    exp = rec.get("expires_at")
+    return isinstance(exp, (int, float)) and exp - now > margin_s
+
+
+def _remaining_label(rec: dict[str, Any], now: float) -> str:
+    secs = max(0, int((rec.get("expires_at") or now) - now))
+    if rec.get("host") == "Gofile":
+        days = max(1, round(secs / 86400))
+        return f"Live for roughly {days} more day{'s' if days != 1 else ''} (Gofile deletes after ~10 days without a download)"
+    hours, rem = divmod(secs, 3600)
+    mins = rem // 60
+    if hours >= 24:
+        d, h = divmod(hours, 24)
+        return f"Expires in {d} d {h} h"
+    if hours:
+        return f"Expires in {hours} h {mins} m"
+    return f"Expires in {max(1, mins)} min"
+
+
+def _public(rec: dict[str, Any], now: float, with_qr: bool = False) -> dict[str, Any]:
+    out = {
+        "id": rec["id"],
+        "url": rec["url"],
+        "host": rec.get("host"),
+        "filename": rec.get("filename"),
+        "title": rec.get("title"),
+        "subject": rec.get("subject"),
+        "created_at": rec.get("created_at"),
+        "expires_at": rec.get("expires_at"),
+        "remaining_s": max(0, int((rec.get("expires_at") or now) - now)),
+        "expiry_label": _remaining_label(rec, now),
+    }
+    if with_qr:
+        out["qr_svg_data_uri"] = qr_svg_data_uri(rec["url"])
+    return out
+
+
+def record_share_link(
+    manifest: dict[str, Any], paths: list[Path], result: dict[str, Any],
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Remember a successful upload so later shares can reuse it."""
+    now = time.time() if now is None else now
+    hours = result.get("expiry_hours")
+    expires_at = now + (int(hours) * 3600 if hours else GOFILE_ASSUMED_TTL_S)
+    rec = {
+        "id": uuid.uuid4().hex[:16],
+        "url": validate_link_url(result["url"]),
+        "host": result.get("host"),
+        "filename": result.get("filename"),
+        "size": result.get("size"),
+        "title": manifest.get("title") or "",
+        "subject": manifest.get("subject"),
+        "content_hash": staged_content_hash(manifest, paths),
+        "created_at": now,
+        "expires_at": expires_at,
+    }
+    with _REG_LOCK:
+        records = [r for r in _load_records() if _alive(r, now)]
+        records.append(rec)
+        _save_records(records)
+    return rec
+
+
+def find_reusable_links(
+    manifest: dict[str, Any], paths: list[Path], now: float | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Live links for this exact content ("exact") and for an older version
+    of the same subject ("older"). Exact matches need >= 15 min left."""
+    now = time.time() if now is None else now
+    content_hash = staged_content_hash(manifest, paths)
+    subject = manifest.get("subject")
+    exact: list[dict[str, Any]] = []
+    older: list[dict[str, Any]] = []
+    with _REG_LOCK:
+        records = _load_records()
+    for rec in records:
+        if rec.get("content_hash") == content_hash:
+            if _alive(rec, now, REUSE_MIN_REMAINING_S):
+                exact.append(rec)
+        elif subject and rec.get("subject") == subject and _alive(rec, now):
+            older.append(rec)
+    exact.sort(key=lambda r: r.get("expires_at") or 0, reverse=True)
+    older.sort(key=lambda r: r.get("created_at") or 0, reverse=True)
+    return {"exact": exact, "older": older}
+
+
+def public_reusable_links(
+    manifest: dict[str, Any], paths: list[Path], now: float | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Public-safe view (with local SVG QR data URIs) of live exact & older links."""
+    ts = time.time() if now is None else now
+    found = find_reusable_links(manifest, paths, now=ts)
+    return {
+        "exact": [_public(r, ts, with_qr=True) for r in found["exact"]],
+        "older": [_public(r, ts, with_qr=True) for r in found["older"]],
+    }
+
+
+def create_or_reuse_share_link(
+    manifest: dict[str, Any],
+    paths: list[Path],
+    expiry_h: int = DEFAULT_EXPIRY_H,
+    *,
+    force_new: bool = False,
+    hosts: list[Callable[..., dict[str, Any]]] | None = None,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Reuse an unexpired exact-match upload unless ``force_new`` is set;
+    otherwise upload to a host and record the new link in the local registry."""
+    ts = time.time() if now is None else now
+    if not force_new:
+        exact = find_reusable_links(manifest, paths, now=ts)["exact"]
+        if exact:
+            pub = _public(exact[0], ts, with_qr=True)
+            pub["reused"] = True
+            return pub
+    created = create_share_link(manifest, paths, expiry_h=expiry_h, hosts=hosts)
+    rec = record_share_link(manifest, paths, created, now=ts)
+    pub = _public(rec, ts, with_qr=True)
+    pub.update(
+        {
+            "size": created.get("size"),
+            "expiry_hours": created.get("expiry_hours"),
+            "reused": False,
+        }
+    )
+    return pub
+
+
+def verify_or_forget_link(
+    link_id: str, now: float | None = None, client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Check clock expiry + remote HEAD liveness; forget & report if dead."""
+    ts = time.time() if now is None else now
+    with _REG_LOCK:
+        rec = next((r for r in _load_records() if r.get("id") == link_id), None)
+    if rec is None:
+        return {"alive": False, "reason": "not_found"}
+    if not _alive(rec, ts):
+        forget_link(link_id)
+        return {"alive": False, "reason": "expired"}
+    remote = probe_link_alive(rec, client=client)
+    if remote is False:
+        forget_link(link_id)
+        return {"alive": False, "reason": "remote_gone"}
+    return {
+        "alive": True,
+        "probed": remote is True,
+        "link": _public(rec, ts, with_qr=True),
+    }
+
+
+def list_active_links(subject_prefix: str = "", now: float | None = None) -> list[dict[str, Any]]:
+    now = time.time() if now is None else now
+    with _REG_LOCK:
+        records = _load_records()
+    return [
+        _public(r, now)
+        for r in records
+        if _alive(r, now) and str(r.get("subject") or "").startswith(subject_prefix)
+    ]
+
+
+def forget_link(link_id: str) -> bool:
+    """Drop a link from the LOCAL list (the host keeps the file until expiry)."""
+    with _REG_LOCK:
+        records = _load_records()
+        kept = [r for r in records if r.get("id") != link_id]
+        if len(kept) == len(records):
+            return False
+        _save_records(kept)
+    return True
+
+
+def probe_link_alive(rec: dict[str, Any], client: httpx.Client | None = None) -> bool | None:
+    """True/False if the host clearly says so, None when unknown.
+
+    Only Litterbox serves the file directly (a HEAD is cheap and exact);
+    Gofile serves an app page, so its liveness can't be probed cheaply.
+    """
+    if rec.get("host") != "Litterbox":
+        return None
+    url = validate_link_url(rec.get("url") or "")
+    own = client is None
+    client = client or httpx.Client(
+        timeout=LIVENESS_TIMEOUT_S, headers={"User-Agent": USER_AGENT}, follow_redirects=False
+    )
+    try:
+        resp = client.head(url)
+    except httpx.HTTPError:
+        return None
+    finally:
+        if own:
+            client.close()
+    if resp.status_code in (404, 410):
+        return False
+    if 200 <= resp.status_code < 300:
+        return True
+    return None

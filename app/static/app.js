@@ -274,6 +274,7 @@ document.addEventListener("click", (event) => {
     case "open-share": stop(); window.openTrailShareMenu(el, id); break;
     case "delete-trail": window.deleteTrail(id); break;
     case "open-delete": stop(); window.openDeleteTrailModal(id); break;
+    case "delete-explore-trail": stop(); window.deleteExploreTrail(id, key); break;
     case "preview-search": stop(); window.previewSearchResult(key); break;
     case "explore-search": stop(); window.exploreSearchResult(key); break;
     case "download-single": stop(); window.downloadSingleResult(key); break;
@@ -1729,8 +1730,12 @@ function showTrailPopup(featureProps, lngLat) {
   const dirLat = props.start_lat ?? lngLat.lat;
   const dirLon = props.start_lon ?? lngLat.lng;
   const fmt = preferredExportFmt();
+  const isCustom = _isCustomTrail(props);
+  const customPill = isCustom
+    ? ` <span class="mini-tag custom-badge" title="${escapeHtml(_customTrailTitle(props))}">✦ Custom</span>`
+    : "";
   const html = `
-    <div class="popup-title">${escapeHtml(props.name)}</div>
+    <div class="popup-title">${escapeHtml(props.name)}${customPill}</div>
     <div class="popup-loc">${escapeHtml(props.country)} / ${escapeHtml(props.state)} • <b>${escapeHtml(rt)}</b></div>
     <div class="popup-stats">
       Distance: <b>${fmtDistWithType(props.distance_km, rt)}</b><br/>
@@ -2651,16 +2656,84 @@ function _trailHasActivity(kind, actsLower) {
   return false;
 }
 
+const _CUSTOM_TRAIL_SOURCES = new Set([
+  "edited",
+  "planned_trip",
+  "connector",
+  "custom",
+  "created",
+  "drawn",
+]);
+
+function _isCustomTrail(t) {
+  if (!t) return false;
+  return Boolean(t.is_custom) || _CUSTOM_TRAIL_SOURCES.has(String(t.source || "").trim().toLowerCase());
+}
+
+function _customTrailTitle(t) {
+  const src = String(t?.source || "").trim().toLowerCase();
+  if (src === "planned_trip") return "Crafted in My Trips (combined plan)";
+  if (src === "connector") return "Custom connector route crafted in My Trips";
+  if (src === "edited") return "Created or modified in the GPX Trail Editor";
+  return "Custom or user-modified trail";
+}
+
+function _fmtAddedDateShort(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+
+function _sortLibraryTrails(list) {
+  const sortBy = document.getElementById("lib-sort")?.value || "location";
+  if (sortBy === "location") return list;
+  const arr = [...list];
+  const tsOf = (t) => {
+    const ms = t?.created_at ? Date.parse(t.created_at) : NaN;
+    return Number.isFinite(ms) ? ms : 0;
+  };
+  arr.sort((a, b) => {
+    if (sortBy === "added_desc") {
+      const diff = tsOf(b) - tsOf(a);
+      return diff !== 0 ? diff : Number(b.id || 0) - Number(a.id || 0);
+    }
+    if (sortBy === "added_asc") {
+      const diff = tsOf(a) - tsOf(b);
+      return diff !== 0 ? diff : Number(a.id || 0) - Number(b.id || 0);
+    }
+    if (sortBy === "name_asc") {
+      return String(a.name || "").localeCompare(String(b.name || ""), undefined, { sensitivity: "base" });
+    }
+    if (sortBy === "dist_desc") {
+      return Number(b.distance_km || 0) - Number(a.distance_km || 0);
+    }
+    if (sortBy === "dist_asc") {
+      return Number(a.distance_km || 0) - Number(b.distance_km || 0);
+    }
+    if (sortBy === "elev_desc") {
+      return Number(b.elevation_gain_m || 0) - Number(a.elevation_gain_m || 0);
+    }
+    if (sortBy === "rating_desc") {
+      const rDiff = Number(b.user_rating || 0) - Number(a.user_rating || 0);
+      return rDiff !== 0 ? rDiff : String(a.name || "").localeCompare(String(b.name || ""));
+    }
+    return 0;
+  });
+  return arr;
+}
+
 const libFilterState = _createChipFilterState();
 const discoverFilterState = _createChipFilterState();
 const exploreFilterState = _createChipFilterState();
 
 function getFilteredLibraryTrails() {
   const mode = libFilterState.mode;
-  return state.trails.filter((t) => {
+  const filtered = state.trails.filter((t) => {
     const mi = Number(t.distance_km || 0) * 0.621371;
     const rt = (t.route_type || "One-Way").toLowerCase();
     const isDev = String(t.source || "").startsWith("device");
+    const isCust = _isCustomTrail(t);
     const blob = `${t.name || ""} ${t.source || ""} ${t.notes || ""}`.toLowerCase();
     const hasKind = (k) =>
       k === "hiking"
@@ -2673,6 +2746,7 @@ function getFilteredLibraryTrails() {
     for (const exc of libFilterState.exclude) {
       if (hasKind(exc)) return false;
     }
+    if (mode === "custom" && !isCust) return false;
     if (mode === "device" && !isDev) return false;
     if (mode === "loop" && rt !== "loop") return false;
     if (mode === "oneway" && rt !== "one-way") return false;
@@ -2682,17 +2756,75 @@ function getFilteredLibraryTrails() {
     if (!_matchesDifficulty(libFilterState, t.difficulty)) return false;
     return true;
   });
+  return _sortLibraryTrails(filtered);
 }
 
 let _libListShowAll = false;
 const LIB_LIST_CAP = 300;
+const _libSidebarCollapsed = { trips: false, library: false };
+
+function _isLibraryTripTrail(t) {
+  if (!t) return false;
+  const tripNames = (typeof tripsState !== "undefined" && tripsState.memberships?.[String(t.id)]) || [];
+  if (tripNames.length > 0) return true;
+  return String(t.source || "").trim().toLowerCase() === "planned_trip";
+}
+
+function _renderLibraryTrailItemHtml(t, sortMode) {
+  const rt = t.route_type || "One-Way";
+  const rtCls = rt === "Loop" ? "loop" : rt === "Out & Back" ? "act" : "";
+  const km = Number(t.distance_km || 0);
+  const mi = km * 0.621371;
+  const distLabel =
+    rt === "One-Way"
+      ? `${km.toFixed(1)} km / ${mi.toFixed(1)} mi 1-way (${(km * 2).toFixed(1)} km / ${(mi * 2).toFixed(1)} mi RT)`
+      : `${km.toFixed(1)} km / ${mi.toFixed(1)} mi`;
+  const elevLabel =
+    t.elevation_gain_m > 0
+      ? `↗ ${Math.round(t.elevation_gain_m)} m / ${Math.round(t.elevation_gain_m * 3.28084)} ft`
+      : "↗ —";
+  const isDevice = String(t.source || "").startsWith("device");
+  const isCustom = _isCustomTrail(t);
+  const showAddedDate = (sortMode === "added_desc" || sortMode === "added_asc") && t.created_at;
+  const btnCls = isDevice ? "btn-purple" : "btn-primary";
+  const fmt = preferredExportFmt();
+  const tripNames = (typeof tripsState !== "undefined" && tripsState.memberships?.[String(t.id)]) || [];
+  return `
+  <div class="trail-item ${isDevice ? "device-trail" : ""} ${isCustom ? "custom-trail" : ""} ${state.selectedTrailId === t.id ? "selected" : ""}" data-id="${t.id}" tabindex="0" role="button" aria-label="${escapeHtml(t.name)} — show on map" aria-pressed="${state.selectedTrailId === t.id}">
+    <div class="trail-item-title">${escapeHtml(t.name)}</div>
+    <div class="trail-item-meta">
+      <span>${escapeHtml(t.country)} / ${escapeHtml(t.state)}</span>
+      ${renderStarsHtml(t.id, t.user_rating)}
+    </div>
+    <div class="trail-item-stats">
+      ${isCustom ? `<span class="mini-tag custom-badge" title="${escapeHtml(_customTrailTitle(t))}">✦ Custom</span>` : ""}
+      ${isDevice ? `<span class="mini-tag device">⌚ Device</span>` : ""}
+      <span class="mini-tag ${rtCls}">${escapeHtml(rt)}</span>
+      ${difficultyBadgeHtml(t.difficulty)}
+      ${tripNames.length ? `<span class="mini-tag trip-badge" title="In trip: ${escapeHtml(tripNames.join(", "))}">🧳 ${escapeHtml(tripNames.join(", "))}</span>` : ""}
+      <span>${distLabel}</span>
+      <span class="muted">${elevLabel}</span>
+      ${showAddedDate ? `<span class="muted" title="Added to library: ${escapeHtml(t.created_at)}">📥 ${escapeHtml(_fmtAddedDateShort(t.created_at))}</span>` : ""}
+      ${t.gpx_date ? `<span class="muted" title="Original GPX date">📅 ${escapeHtml(t.gpx_date)}</span>` : ""}
+    </div>
+    <div class="trail-item-actions">
+      <a class="btn btn-sm ${isDevice ? "btn-purple" : ""}" href="/api/trails/${Number(t.id)}/download?fmt=${encodeURIComponent(fmt)}" style="text-decoration:none;" data-action="stop">↓ ${fmt.toUpperCase()}</a>
+      <button class="btn btn-sm ${btnCls}" type="button" data-action="open-send" data-id="${Number(t.id)}">Send</button>
+      <button class="btn btn-sm" type="button" data-action="open-share" data-id="${Number(t.id)}" aria-haspopup="menu" aria-expanded="false" title="Share, copy, reveal, or download this trail file">Share…</button>
+      <button class="btn btn-sm ${isDevice ? "btn-purple" : ""}" type="button" title="Edit GPX copy (2D/3D Topo & Satellite)" data-action="open-editor" data-id="${Number(t.id)}">✏ Edit</button>
+      <a class="btn btn-sm btn-ghost" href="${drivingDirectionsUrl(t.start_lat, t.start_lon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;" data-action="stop">${STEERING_WHEEL_SVG}</a>
+      ${globeButtonHtml(t.name, t.state, t.activities)}
+      <button class="btn btn-sm btn-ghost btn-danger-ghost" type="button" title="Delete trail from library" data-action="open-delete" data-id="${Number(t.id)}">🗑 Delete</button>
+    </div>
+  </div>
+`;
+}
 
 let _libFocusKey = null;
 function renderTrailList() {
   _updateDifficultyCounts("#library-diff-chips", (state.trails || []).map((t) => t.difficulty));
   _libFocusKey = _captureFocusKey(document.getElementById("trail-list"));
   const visibleAll = getFilteredLibraryTrails();
-  const visible = _libListShowAll ? visibleAll : visibleAll.slice(0, LIB_LIST_CAP);
   const el = document.getElementById("trail-list");
   const initialLoading = !state.libraryLoaded && !state.libraryLoadError;
   _setAriaBusy(el, initialLoading || (state.libraryLoading && !state.trails.length));
@@ -2700,7 +2832,7 @@ function renderTrailList() {
     ? "Loading trails…"
     : `${visibleAll.length} trail${visibleAll.length === 1 ? "" : "s"}`;
 
-  if (!visible.length) {
+  if (!visibleAll.length) {
     if (initialLoading) {
       el.innerHTML = _loadingShellHtml("Loading your trails…", "skeleton-row", 5);
     } else if (state.libraryLoadError && !state.trails.length) {
@@ -2713,67 +2845,65 @@ function renderTrailList() {
     return;
   }
 
-  el.innerHTML = visible
-    .map((t) => {
-      const rt = t.route_type || "One-Way";
-      const rtCls = rt === "Loop" ? "loop" : rt === "Out & Back" ? "act" : "";
-      const km = Number(t.distance_km || 0);
-      const mi = km * 0.621371;
-      const distLabel =
-        rt === "One-Way"
-          ? `${km.toFixed(1)} km / ${mi.toFixed(1)} mi 1-way (${(km * 2).toFixed(1)} km / ${(mi * 2).toFixed(1)} mi RT)`
-          : `${km.toFixed(1)} km / ${mi.toFixed(1)} mi`;
-      const elevLabel =
-        t.elevation_gain_m > 0
-          ? `↗ ${Math.round(t.elevation_gain_m)} m / ${Math.round(t.elevation_gain_m * 3.28084)} ft`
-          : "↗ —";
-      const isDevice = String(t.source || "").startsWith("device");
-      const btnCls = isDevice ? "btn-purple" : "btn-primary";
-      const fmt = preferredExportFmt();
-      return `
-      <div class="trail-item ${isDevice ? "device-trail" : ""} ${state.selectedTrailId === t.id ? "selected" : ""}" data-id="${t.id}" tabindex="0" role="button" aria-label="${escapeHtml(t.name)} — show on map" aria-pressed="${state.selectedTrailId === t.id}">
-        <div class="trail-item-title">${escapeHtml(t.name)}</div>
-        <div class="trail-item-meta">
-          <span>${escapeHtml(t.country)} / ${escapeHtml(t.state)}</span>
-          ${renderStarsHtml(t.id, t.user_rating)}
-        </div>
-        <div class="trail-item-stats">
-          ${isDevice ? `<span class="mini-tag device">⌚ Device</span>` : ""}
-          <span class="mini-tag ${rtCls}">${escapeHtml(rt)}</span>
-          ${difficultyBadgeHtml(t.difficulty)}
-          ${(tripsState.memberships[String(t.id)] || []).length ? `<span class="mini-tag trip-badge" title="In trip: ${escapeHtml((tripsState.memberships[String(t.id)] || []).join(", "))}">🧳 ${escapeHtml((tripsState.memberships[String(t.id)] || []).join(", "))}</span>` : ""}
-          <span>${distLabel}</span>
-          <span class="muted">${elevLabel}</span>
-          ${t.gpx_date ? `<span class="muted" title="Original GPX date">📅 ${escapeHtml(t.gpx_date)}</span>` : ""}
-        </div>
-        <div class="trail-item-actions">
-          <a class="btn btn-sm ${isDevice ? "btn-purple" : ""}" href="/api/trails/${Number(t.id)}/download?fmt=${encodeURIComponent(fmt)}" style="text-decoration:none;" data-action="stop">↓ ${fmt.toUpperCase()}</a>
-          <button class="btn btn-sm ${btnCls}" type="button" data-action="open-send" data-id="${Number(t.id)}">Send</button>
-          <button class="btn btn-sm" type="button" data-action="open-share" data-id="${Number(t.id)}" aria-haspopup="menu" aria-expanded="false" title="Share, copy, reveal, or download this trail file">Share…</button>
-          <button class="btn btn-sm ${isDevice ? "btn-purple" : ""}" type="button" title="Edit GPX copy (2D/3D Topo & Satellite)" data-action="open-editor" data-id="${Number(t.id)}">✏ Edit</button>
-          <a class="btn btn-sm btn-ghost" href="${drivingDirectionsUrl(t.start_lat, t.start_lon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;" data-action="stop">${STEERING_WHEEL_SVG}</a>
-          ${globeButtonHtml(t.name, t.state, t.activities)}
-          <button class="btn btn-sm btn-ghost btn-danger-ghost" type="button" title="Delete trail from library" data-action="open-delete" data-id="${Number(t.id)}">🗑 Delete</button>
-        </div>
-      </div>
-    `;
-    })
-    .join("");
-
-  if (!_libListShowAll && visibleAll.length > visible.length) {
-    el.innerHTML += `<div class="empty-state small">Showing ${visible.length} of ${visibleAll.length} trails. <button type="button" class="btn btn-sm" data-action="show-all-trails">Show all</button></div>`;
+  const sortMode = document.getElementById("lib-sort")?.value || "location";
+  const tripGroupAll = [];
+  const trailGroupAll = [];
+  for (const t of visibleAll) {
+    if (_isLibraryTripTrail(t)) tripGroupAll.push(t);
+    else trailGroupAll.push(t);
   }
+
+  const renderLibSection = (key, title, icon, items, { cap = null, emptyHint = "" } = {}) => {
+    const collapsed = !!_libSidebarCollapsed[key];
+    const shown = !_libListShowAll && cap != null ? items.slice(0, cap) : items;
+    const isEmpty = items.length === 0;
+    const bodyHtml = collapsed || isEmpty
+      ? ""
+      : `<div class="lib-section-body">` +
+        shown.map((t) => _renderLibraryTrailItemHtml(t, sortMode)).join("") +
+        (items.length > shown.length
+          ? `<div class="empty-state small">Showing ${shown.length} of ${items.length} trails. <button type="button" class="btn btn-sm" data-action="show-all-trails">Show all</button></div>`
+          : "") +
+        `</div>`;
+    return `
+      <section class="explore-list-section lib-list-section explore-section-${key} ${isEmpty ? "is-empty" : ""}" data-lib-section-wrap="${key}">
+        <button type="button" class="explore-section-header" data-lib-section-toggle="${key}" aria-expanded="${!collapsed && !isEmpty}" ${isEmpty ? `title="${escapeHtml(emptyHint)}"` : ""}>
+          <span class="explore-section-caret" aria-hidden="true">${isEmpty ? "•" : collapsed ? "▸" : "▾"}</span>
+          <span class="explore-section-title">${icon} ${escapeHtml(title)}</span>
+          <span class="explore-section-count">(${items.length})</span>
+        </button>
+        ${bodyHtml}
+      </section>
+    `;
+  };
+
+  el.innerHTML =
+    renderLibSection("trips", "My Trips", "🗺", tripGroupAll, {
+      emptyHint: "No trails assigned to My Trips plans match the current filter",
+    }) +
+    renderLibSection("library", "My Trails", "★", trailGroupAll, {
+      cap: LIB_LIST_CAP,
+      emptyHint: "No other My Trails tracks match the current filter",
+    });
 
   _restoreFocusKey(el, _libFocusKey);
 }
 
-// Delegated library-row events, registered once: click-to-zoom plus
-// hover/focus profile prefetch. (Per-row listeners used to be attached
-// to up to 300 rows on every render.)
+// Delegated library-row events, registered once: section collapse, click-to-zoom,
+// plus hover/focus profile prefetch.
 {
   const listEl = document.getElementById("trail-list");
   if (listEl) {
     listEl.addEventListener("click", (event) => {
+      const toggleBtn = event.target.closest?.("[data-lib-section-toggle]");
+      if (toggleBtn) {
+        const key = toggleBtn.dataset.libSectionToggle;
+        if (key && key in _libSidebarCollapsed) {
+          _libSidebarCollapsed[key] = !_libSidebarCollapsed[key];
+          renderTrailList();
+        }
+        return;
+      }
       const node = event.target.closest?.(".trail-item");
       if (!node || event.target.closest("button, a, input, select")) return;
       window.zoomToTrail(Number(node.dataset.id));
@@ -2940,6 +3070,10 @@ function _onLibraryChipsChanged() {
 }
 _wireTriStateChipBar("#lib-chips", libFilterState, _onLibraryChipsChanged);
 _wireDifficultyChipBar("#library-diff-chips", libFilterState, _onLibraryChipsChanged);
+document.getElementById("lib-sort")?.addEventListener("change", () => {
+  renderTrailList();
+  scheduleSaveUiState();
+});
 
 /* ==================== INTERACTIVE ELEVATION PROFILE CHART ==================== */
 function setMapEndpoints(targetMap, loaded, sourceName, start, end) {
@@ -4529,20 +4663,20 @@ function _applyServerHealth(status, shuttingDown = false) {
   if (!pill) return;
   if (status === "online") {
     if (!shuttingDown) userInitiatedShutdown = false;
-    pill.textContent = "● Server: Online";
+    pill.textContent = "● Local Server: Online";
     pill.classList.add("online");
     pill.classList.remove("offline");
     if (exitBtn) exitBtn.disabled = false;
     if (overlay) overlay.classList.add("hidden");
     if (banner) banner.classList.add("hidden");
   } else if (status === "reconnecting") {
-    pill.textContent = "● Server: Reconnecting…";
+    pill.textContent = "● Local Server: Reconnecting…";
     pill.classList.remove("online");
     pill.classList.add("offline");
     if (overlay) overlay.classList.add("hidden");
     if (banner) banner.classList.remove("hidden");
   } else {
-    pill.textContent = "● Server: Offline";
+    pill.textContent = "● Local Server: Offline";
     pill.classList.remove("online");
     pill.classList.add("offline");
     if (exitBtn) exitBtn.disabled = true;
@@ -5370,7 +5504,7 @@ function _exploreTripNamesForFeature(p) {
   return [];
 }
 
-function _exploreTrailRowHtml(f, tripNames = []) {
+function _exploreTrailRowHtml(f, tripNames = [], { allowDelete = false } = {}) {
   const p = f.properties;
   const isFoc = !!p._focused;
   const isChk = exploreCheckedKeys.has(p.cache_key);
@@ -5380,6 +5514,14 @@ function _exploreTrailRowHtml(f, tripNames = []) {
   const typeIcons = activityIconsHtml(p.activities, p.name);
   const tripBadges = tripNames.length
     ? `<div class="explore-row-trips">${tripNames.map((tn) => `<span class="mini-tag trip-badge" title="In trip: ${escapeHtml(tn)}">🗺 ${escapeHtml(tn)}</span>`).join("")}</div>`
+    : "";
+  const libTrail = allowDelete ? _resolveExploreLibraryTrail(p) : null;
+  const libIdAttr = libTrail?.id != null ? Number(libTrail.id) : 0;
+  const deleteTitle = tripNames.length
+    ? `Delete "${p.name || "trail"}" from My Trails (also removes from trip: ${tripNames.join(", ")})`
+    : `Delete "${p.name || "trail"}" from My Trails`;
+  const deleteBtnHtml = allowDelete
+    ? `<button class="btn btn-sm btn-ghost btn-danger-ghost explore-row-del-btn" type="button" title="${escapeHtml(deleteTitle)}" aria-label="Delete ${escapeHtml(p.name || "trail")}" data-action="delete-explore-trail" data-id="${libIdAttr}" data-key="${safeKey}">🗑</button>`
     : "";
   return `
     <div class="explore-trail-row ${isFoc ? "focused" : ""}" data-explore-key="${safeKey}" style="border-left-color:${col};" data-action="focus-explore" data-key="${safeKey}" tabindex="0" role="button" aria-label="${escapeHtml(p.name)} — focus on map" aria-pressed="${isFoc}">
@@ -5400,6 +5542,7 @@ function _exploreTrailRowHtml(f, tripNames = []) {
               ? `<button class="btn btn-sm btn-ghost" type="button" disabled title="Already in My Trails" style="opacity:0.45;cursor:default;">✓</button>`
               : `<button class="btn btn-sm btn-ghost" type="button" title="Add to My Trails" aria-label="Add to My Trails" data-action="download-explore" data-key="${safeKey}">+</button>`
           }
+          ${deleteBtnHtml}
         </span>
       </div>
     </div>
@@ -5436,14 +5579,14 @@ function renderExploreSidebarList(decorated) {
   }
 
   const OTHER_CAP = 300;
-  const renderSection = (key, title, icon, items, { cap = null, emptyHint = "" } = {}) => {
+  const renderSection = (key, title, icon, items, { cap = null, emptyHint = "", allowDelete = false } = {}) => {
     const collapsed = !!_exploreSidebarCollapsed[key];
     const shown = cap != null ? items.slice(0, cap) : items;
     const isEmpty = items.length === 0;
     const bodyHtml = collapsed || isEmpty
       ? ""
       : `<div class="explore-section-body">` +
-        shown.map(({ f, tripNames }) => _exploreTrailRowHtml(f, tripNames)).join("") +
+        shown.map(({ f, tripNames }) => _exploreTrailRowHtml(f, tripNames, { allowDelete })).join("") +
         (items.length > shown.length
           ? `<div class="empty-state small">Showing ${shown.length} of ${items.length} trails — zoom in or filter to narrow the list.</div>`
           : "") +
@@ -5463,13 +5606,16 @@ function renderExploreSidebarList(decorated) {
   listEl.innerHTML =
     renderSection("trips", "My Trips", "🗺", tripsItems, {
       emptyHint: "No trails from your My Trips plans in this view",
+      allowDelete: true,
     }) +
     renderSection("library", "My Trails", "★", libraryItems, {
       emptyHint: "No other My Trails library tracks in this view",
+      allowDelete: true,
     }) +
     renderSection("other", "Other Trails in View", "🧭", otherItems, {
       cap: OTHER_CAP,
       emptyHint: "No undiscovered trails in this view",
+      allowDelete: false,
     });
 }
 
@@ -5687,16 +5833,127 @@ window.focusExploreTrail = (key) => {
   }
 };
 
+window.deleteExploreTrail = async (id, cacheKey) => {
+  const feat = exploreFeatures.find((x) => x.properties?.cache_key === cacheKey);
+  const p = feat?.properties || {};
+  let targetId = Number.isFinite(id) && id > 0 ? id : null;
+  if (!targetId) {
+    const resolved = _resolveExploreLibraryTrail(p);
+    if (resolved?.id) targetId = Number(resolved.id);
+  }
+  if (!targetId && p.name) {
+    try {
+      const res = await api(`/api/trails?q=${encodeURIComponent(p.name)}`);
+      const match = (res.trails || []).find(
+        (t) => String(t.name || "").trim().toLowerCase() === String(p.name || "").trim().toLowerCase()
+      ) || (res.trails || [])[0];
+      if (match?.id) targetId = Number(match.id);
+    } catch {}
+  }
+  if (!targetId) {
+    toast("Could not locate this trail in My Trails.", "warn");
+    return;
+  }
+  window.openDeleteTrailModal(targetId, p.name || "this trail");
+};
+
 document.getElementById("btn-explore-sidebar-close").addEventListener("click", () => {
   document.getElementById("explore-sidebar").classList.add("hidden");
+  document.getElementById("explore-sidebar-resizer")?.classList.add("hidden");
   document.getElementById("btn-explore-sidebar-open").classList.remove("hidden");
   if (exploreMap) setTimeout(() => exploreMap.resize(), 40);
 });
 document.getElementById("btn-explore-sidebar-open").addEventListener("click", () => {
   document.getElementById("explore-sidebar").classList.remove("hidden");
+  document.getElementById("explore-sidebar-resizer")?.classList.remove("hidden");
   document.getElementById("btn-explore-sidebar-open").classList.add("hidden");
   if (exploreMap) setTimeout(() => exploreMap.resize(), 40);
 });
+
+const EXPLORE_SIDEBAR_W_KEY = "findtrails.exploreSidebarWidth";
+let _exploreSidebarWidthPx = null;
+
+function _applyExploreSidebarWidth(px, { persist = false } = {}) {
+  const sidebar = document.getElementById("explore-sidebar");
+  const resizer = document.getElementById("explore-sidebar-resizer");
+  const wrap = sidebar?.parentElement;
+  if (!sidebar || !resizer) return;
+  const maxAllowed = wrap && wrap.clientWidth > 500
+    ? Math.max(320, Math.min(760, Math.round(wrap.clientWidth * 0.62)))
+    : 720;
+  const clamped = Math.max(220, Math.min(maxAllowed, Math.round(Number(px) || 268)));
+  _exploreSidebarWidthPx = clamped;
+  sidebar.style.width = `${clamped}px`;
+  resizer.setAttribute("aria-valuenow", String(clamped));
+  resizer.setAttribute("aria-valuemax", String(maxAllowed));
+  if (persist) {
+    try { localStorage.setItem(EXPLORE_SIDEBAR_W_KEY, String(clamped)); } catch {}
+    if (typeof scheduleSaveUiState === "function") scheduleSaveUiState();
+  }
+  if (exploreMap) exploreMap.resize();
+}
+
+(function _initExploreSidebarResizer() {
+  const sidebar = document.getElementById("explore-sidebar");
+  const resizer = document.getElementById("explore-sidebar-resizer");
+  if (!sidebar || !resizer) return;
+  try {
+    const saved = parseInt(localStorage.getItem(EXPLORE_SIDEBAR_W_KEY) || "", 10);
+    if (Number.isFinite(saved) && saved >= 220 && saved <= 760) {
+      _applyExploreSidebarWidth(saved, { persist: false });
+    }
+  } catch {}
+
+  let dragging = false;
+  resizer.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    dragging = true;
+    resizer.classList.add("dragging");
+    try { resizer.setPointerCapture(e.pointerId); } catch {}
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    e.preventDefault();
+  });
+  resizer.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    const wrapRect = sidebar.parentElement?.getBoundingClientRect();
+    if (!wrapRect) return;
+    _applyExploreSidebarWidth(e.clientX - wrapRect.left, { persist: false });
+  });
+  const endDrag = (e) => {
+    if (!dragging) return;
+    dragging = false;
+    resizer.classList.remove("dragging");
+    try { resizer.releasePointerCapture(e.pointerId); } catch {}
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+    if (_exploreSidebarWidthPx != null) {
+      _applyExploreSidebarWidth(_exploreSidebarWidthPx, { persist: true });
+    }
+  };
+  resizer.addEventListener("pointerup", endDrag);
+  resizer.addEventListener("pointercancel", endDrag);
+  resizer.addEventListener("dblclick", () => {
+    _applyExploreSidebarWidth(268, { persist: true });
+  });
+  resizer.addEventListener("keydown", (e) => {
+    const cur = _exploreSidebarWidthPx || sidebar.offsetWidth || 268;
+    const step = e.shiftKey ? 40 : 18;
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      _applyExploreSidebarWidth(cur + step, { persist: true });
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      _applyExploreSidebarWidth(cur - step, { persist: true });
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      _applyExploreSidebarWidth(220, { persist: true });
+    } else if (e.key === "End") {
+      e.preventDefault();
+      _applyExploreSidebarWidth(680, { persist: true });
+    }
+  });
+})();
 
 async function loadCachedInExploreView() {
   const info = exploreBboxInfo();
@@ -7246,10 +7503,13 @@ function shareMenuModel(opts) {
     hint: count === 1 ? "Show the staged export file" : "Open the staged export folder",
     enabled: true,
   });
+  const liveLink = opts.activeLink || null;
   items.push({
     id: "link",
     label: "Share link + QR…",
-    hint: "Upload to a free host, get a link + QR code",
+    hint: liveLink
+      ? `Active link ready (${(liveLink.expiry_label || "still live").toLowerCase()}) — view QR or upload new`
+      : "Upload to a free host, get a link + QR code",
     enabled: true,
   });
   items.push({
@@ -7358,6 +7618,7 @@ function _renderShareMenu() {
   const canShare = _shareMenu.files
     ? !!(navigator.canShare && navigator.canShare({ files: _shareMenu.files }))
     : canShareFileType(d.probeType);
+  const activeLink = _shareMenu.staged?.existing_links?.exact?.[0] || null;
   const items = shareMenuModel({
     canShareFiles: canShare,
     clipboardFiles: caps.clipboard_files,
@@ -7365,6 +7626,7 @@ function _renderShareMenu() {
     pasteHint: caps.paste_hint,
     fileCount,
     downloadLabel: d.downloadLabel,
+    activeLink,
   });
   const hadFocus = el.contains(document.activeElement);
   const sub = stagedFiles
@@ -7517,13 +7779,40 @@ async function _runShareAction(action) {
 }
 
 
+async function _refreshActiveTripShareLinks() {
+  try {
+    const res = await api("/api/share/links?subject_prefix=trip:");
+    const byTrip = {};
+    for (const link of res.links || []) {
+      const parts = String(link.subject || "").split(":");
+      if (parts.length >= 2 && /^\d+$/.test(parts[1])) {
+        const tid = parts[1];
+        if (!byTrip[tid] || (link.expires_at || 0) > (byTrip[tid].expires_at || 0)) {
+          byTrip[tid] = link;
+        }
+      }
+    }
+    if (typeof tripsState !== "undefined") {
+      tripsState.activeShareLinks = byTrip;
+      if (tripsState.loaded) renderTripsList();
+    }
+  } catch { /* non-fatal badge refresh */ }
+}
+
 /* ---- Share link + QR dialog (issue #5) ----
    Explicit consent first: uploading GPS data to a third-party free
-   host is never silent. QR is generated locally by the backend
-   (segno); no QR service sees the link. */
+   host is never silent. If an unexpired exact-match upload already
+   exists locally, reuse its link + QR immediately (with options to
+   upload a fresh link or forget the saved one). QR is generated
+   locally by the backend (segno); no QR service sees the link. */
 function openShareLinkDialog(descriptor, staged) {
   document.querySelector(".share-link-overlay")?.remove();
   const names = staged.share.files.map((f) => f.name).join(", ");
+  let exactLinks = [...(staged.existing_links?.exact || [])];
+  let olderLinks = [...(staged.existing_links?.older || [])];
+  let forceNewMode = false;
+  let activeShownLink = null;
+
   const overlay = document.createElement("div");
   overlay.className = "share-link-overlay";
   overlay.innerHTML = `
@@ -7532,6 +7821,7 @@ function openShareLinkDialog(descriptor, staged) {
       <h3>Share link + QR code</h3>
       <p class="share-link-file">${escapeHtml(descriptor.title)} — ${escapeHtml(names)}</p>
       <div class="share-link-consent">
+        <div class="share-link-older-notice hidden"></div>
         <p>This uploads the file to <strong>Litterbox</strong> (or Gofile if
         Litterbox is unavailable), a free third-party host (no account). <strong>Anyone with the link
         can download it</strong> until it expires — and a GPX file
@@ -7547,6 +7837,7 @@ function openShareLinkDialog(descriptor, staged) {
         </label>
       </div>
       <div class="share-link-result hidden">
+        <div class="share-link-reuse-banner hidden"></div>
         <img class="share-link-qr" alt="QR code for the download link">
         <div class="share-link-urlrow">
           <input class="share-link-url" readonly aria-label="Download link">
@@ -7561,23 +7852,192 @@ function openShareLinkDialog(descriptor, staged) {
       </div>
       <p class="share-link-error hidden" role="alert"></p>
       <div class="share-link-actions">
+        <button type="button" class="btn btn-sm btn-ghost share-link-forget hidden" title="Remove this link from FindTrails' saved history (the host still keeps the file until its timer expires)">Forget saved link</button>
+        <button type="button" class="btn btn-sm share-link-back-existing hidden">← Active link</button>
+        <button type="button" class="btn btn-sm share-link-fresh hidden">Upload fresh link…</button>
         <button type="button" class="btn share-link-cancel">Cancel</button>
         <button type="button" class="btn btn-primary share-link-upload">
           Upload &amp; create link</button>
+        <button type="button" class="btn btn-primary share-link-done hidden">Done</button>
       </div>
     </div>`;
   document.body.appendChild(overlay);
+
+  const consentEl = overlay.querySelector(".share-link-consent");
+  const olderNoticeEl = overlay.querySelector(".share-link-older-notice");
+  const resultEl = overlay.querySelector(".share-link-result");
+  const bannerEl = overlay.querySelector(".share-link-reuse-banner");
+  const errEl = overlay.querySelector(".share-link-error");
+  const forgetBtn = overlay.querySelector(".share-link-forget");
+  const backBtn = overlay.querySelector(".share-link-back-existing");
+  const freshBtn = overlay.querySelector(".share-link-fresh");
+  const cancelBtn = overlay.querySelector(".share-link-cancel");
+  const uploadBtn = overlay.querySelector(".share-link-upload");
+  const doneBtn = overlay.querySelector(".share-link-done");
+
+  const ua = navigator.userAgent || "";
+  const isMac = /Macintosh|Mac OS X/.test(ua);
+  const isWin = /Windows/.test(ua);
+
   const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey, true); };
   const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); close(); } };
   document.addEventListener("keydown", onKey, true);
   overlay.addEventListener("pointerdown", (e) => { if (e.target === overlay) close(); });
-  overlay.querySelector(".share-link-cancel").addEventListener("click", close);
-  overlay.querySelector(".share-link-upload").focus();
-  overlay.querySelector(".share-link-upload").addEventListener("click", async (e) => {
-    const btn = e.currentTarget;
-    const errEl = overlay.querySelector(".share-link-error");
-    btn.disabled = true;
-    btn.textContent = "Uploading…";
+  cancelBtn.addEventListener("click", close);
+  doneBtn.addEventListener("click", close);
+
+  const syncStagedCache = () => {
+    if (staged.existing_links) {
+      staged.existing_links.exact = [...exactLinks];
+      staged.existing_links.older = [...olderLinks];
+    }
+  };
+
+  const showConsentView = ({ forceNew = false, noticeMsg = "" } = {}) => {
+    forceNewMode = forceNew;
+    activeShownLink = null;
+    resultEl.classList.add("hidden");
+    consentEl.classList.remove("hidden");
+    forgetBtn.classList.add("hidden");
+    freshBtn.classList.add("hidden");
+    doneBtn.classList.add("hidden");
+    cancelBtn.classList.remove("hidden");
+    uploadBtn.classList.remove("hidden");
+    uploadBtn.disabled = false;
+    uploadBtn.textContent = forceNew ? "Upload fresh link" : "Upload & create link";
+    backBtn.classList.toggle("hidden", !(forceNew && exactLinks.length > 0));
+    if (noticeMsg) {
+      errEl.textContent = noticeMsg;
+      errEl.classList.remove("hidden");
+    } else {
+      errEl.classList.add("hidden");
+    }
+    if (!forceNew && olderLinks.length > 0) {
+      const old = olderLinks[0];
+      olderNoticeEl.innerHTML =
+        `<strong>Changed since your last share:</strong> An earlier upload is still live ` +
+        `(${escapeHtml(old.host || "host")} · ${escapeHtml((old.expiry_label || "active").toLowerCase())}), ` +
+        `but this trip/trail has changed since then. Upload below to share your latest version, or ` +
+        `<button type="button" class="btn btn-sm btn-ghost share-link-view-older">View earlier link</button>`;
+      olderNoticeEl.classList.remove("hidden");
+      olderNoticeEl.querySelector(".share-link-view-older")?.addEventListener("click", () => {
+        showLinkResult(old, { reused: true, isOlderPreview: true });
+      });
+    } else {
+      olderNoticeEl.classList.add("hidden");
+      olderNoticeEl.innerHTML = "";
+    }
+    uploadBtn.focus();
+  };
+
+  const showLinkResult = (out, { reused = false, isOlderPreview = false } = {}) => {
+    activeShownLink = out;
+    errEl.classList.add("hidden");
+    consentEl.classList.add("hidden");
+    resultEl.classList.remove("hidden");
+    if (isOlderPreview) {
+      bannerEl.className = "share-link-reuse-banner warn";
+      bannerEl.textContent =
+        `⚠ Earlier version (${out.host || "host"} · ${out.expiry_label || "still live"}) — ` +
+        "this link has the route from before your latest edits. Click “Upload fresh link…” to share your updated route.";
+    } else if (reused) {
+      bannerEl.className = "share-link-reuse-banner ok";
+      bannerEl.textContent =
+        `✓ Active link still live (${out.host || "host"} · ${out.expiry_label || "active"}) — ` +
+        "reusing your existing upload without re-uploading.";
+    } else {
+      bannerEl.className = "share-link-reuse-banner hidden";
+      bannerEl.textContent = "";
+    }
+    resultEl.querySelector(".share-link-qr").src = out.qr_svg_data_uri;
+    resultEl.querySelector(".share-link-url").value = out.url;
+    resultEl.querySelector(".share-link-meta").textContent =
+      `${out.filename || names} via ${out.host} · ${out.expiry_label}. ` +
+      "Your friend can scan the QR code or open the link to download.";
+    resultEl.querySelector(".share-link-hint").textContent = isMac
+      ? "On this Mac: “Text it” opens Messages with the link ready to send; or Copy QR image and paste it into iMessage."
+      : isWin
+        ? "On this PC: “Text it” opens Phone Link / your default messaging app with the link ready; or Copy QR image and paste it into a message."
+        : "“Text it” opens your messaging app with the link ready; or Copy QR image and paste it into a message.";
+
+    cancelBtn.classList.add("hidden");
+    uploadBtn.classList.add("hidden");
+    backBtn.classList.add("hidden");
+    doneBtn.classList.remove("hidden");
+    freshBtn.classList.remove("hidden");
+    freshBtn.textContent = isOlderPreview ? "Upload updated link…" : "Upload fresh link…";
+    forgetBtn.classList.toggle("hidden", !out.id);
+    doneBtn.focus();
+  };
+
+  resultEl.querySelector(".share-link-text").addEventListener("click", () => {
+    if (!activeShownLink) return;
+    const lbl = (activeShownLink.expiry_label || "").toLowerCase();
+    const body = encodeURIComponent(
+      `${descriptor.title} — download the GPX here${lbl ? ` (${lbl})` : ""}: ${activeShownLink.url}`);
+    window.location.href = isMac ? `sms:&body=${body}` : `sms:?&body=${body}`;
+  });
+  resultEl.querySelector(".share-link-copy-qr").addEventListener("click", async () => {
+    if (!activeShownLink) return;
+    try {
+      const img = resultEl.querySelector(".share-link-qr");
+      const canvas = document.createElement("canvas");
+      canvas.width = 440; canvas.height = 440;
+      const ctx2d = canvas.getContext("2d");
+      ctx2d.fillStyle = "#ffffff"; ctx2d.fillRect(0, 0, 440, 440);
+      ctx2d.drawImage(img, 0, 0, 440, 440);
+      const blob = await new Promise((res) => canvas.toBlob(res, "image/png"));
+      if (!blob || !navigator.clipboard || typeof ClipboardItem === "undefined") {
+        throw new Error("clipboard image unsupported");
+      }
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      toast("QR image copied — paste it into Messages or mail.", "ok");
+    } catch {
+      const a = document.createElement("a");
+      a.href = activeShownLink.qr_svg_data_uri;
+      a.download = "findtrails-share-qr.svg";
+      a.click();
+      toast("Copying images isn't supported here — QR downloaded instead.", "warn");
+    }
+  });
+  resultEl.querySelector(".share-link-copy").addEventListener("click", async () => {
+    if (!activeShownLink) return;
+    try {
+      await navigator.clipboard.writeText(activeShownLink.url);
+      toast("Link copied.", "ok");
+    } catch {
+      resultEl.querySelector(".share-link-url").select();
+      toast("Copy failed — link selected, press Ctrl/Cmd+C.", "warn");
+    }
+  });
+
+  freshBtn.addEventListener("click", () => {
+    showConsentView({ forceNew: true });
+  });
+  backBtn.addEventListener("click", () => {
+    if (exactLinks.length > 0) showLinkResult(exactLinks[0], { reused: true });
+  });
+  forgetBtn.addEventListener("click", async () => {
+    const id = activeShownLink?.id;
+    if (!id) return;
+    try {
+      await api(`/api/share/links/${encodeURIComponent(id)}`, { method: "DELETE" });
+    } catch {}
+    exactLinks = exactLinks.filter((x) => x.id !== id);
+    olderLinks = olderLinks.filter((x) => x.id !== id);
+    syncStagedCache();
+    _refreshActiveTripShareLinks();
+    toast("Removed saved link from local history (host keeps the file until expiry).");
+    if (exactLinks.length > 0) {
+      showLinkResult(exactLinks[0], { reused: true });
+    } else {
+      showConsentView({ forceNew: true });
+    }
+  });
+
+  uploadBtn.addEventListener("click", async () => {
+    uploadBtn.disabled = true;
+    uploadBtn.textContent = "Uploading…";
     errEl.classList.add("hidden");
     try {
       const out = await api(`/api/share/${staged.share.share_id}/link`, {
@@ -7586,73 +8046,55 @@ function openShareLinkDialog(descriptor, staged) {
         body: JSON.stringify({
           expiry_hours: Number(overlay.querySelector(".share-link-expiry").value),
           confirm: true,
+          force_new: forceNewMode,
         }),
       });
-      overlay.querySelector(".share-link-consent").classList.add("hidden");
-      const result = overlay.querySelector(".share-link-result");
-      result.classList.remove("hidden");
-      result.querySelector(".share-link-qr").src = out.qr_svg_data_uri;
-      result.querySelector(".share-link-url").value = out.url;
-      result.querySelector(".share-link-meta").textContent =
-        `${out.filename} via ${out.host} · ${out.expiry_label}. ` +
-        "Your friend can scan the QR code or open the link to download.";
-      btn.textContent = "Done";
-      btn.disabled = false;
-      btn.addEventListener("click", close, { once: true });
-      overlay.querySelector(".share-link-cancel").classList.add("hidden");
-      const ua = navigator.userAgent || "";
-      const isMac = /Macintosh|Mac OS X/.test(ua);
-      const isWin = /Windows/.test(ua);
-      result.querySelector(".share-link-hint").textContent = isMac
-        ? "On this Mac: “Text it” opens Messages with the link ready to send; or Copy QR image and paste it into iMessage."
-        : isWin
-          ? "On this PC: “Text it” opens Phone Link / your default messaging app with the link ready; or Copy QR image and paste it into a message."
-          : "“Text it” opens your messaging app with the link ready; or Copy QR image and paste it into a message.";
-      result.querySelector(".share-link-text").addEventListener("click", () => {
-        const body = encodeURIComponent(
-          `${descriptor.title} — download the GPX here (${out.expiry_label.toLowerCase()}): ${out.url}`);
-        // macOS Messages handles sms:&body= ; Windows routes sms: to
-        // Phone Link / default messaging app. No recipient prefilled.
-        window.location.href = isMac ? `sms:&body=${body}` : `sms:?&body=${body}`;
-      });
-      result.querySelector(".share-link-copy-qr").addEventListener("click", async () => {
-        try {
-          const img = result.querySelector(".share-link-qr");
-          const canvas = document.createElement("canvas");
-          canvas.width = 440; canvas.height = 440;
-          const ctx2d = canvas.getContext("2d");
-          ctx2d.fillStyle = "#ffffff"; ctx2d.fillRect(0, 0, 440, 440);
-          ctx2d.drawImage(img, 0, 0, 440, 440);
-          const blob = await new Promise((res) => canvas.toBlob(res, "image/png"));
-          if (!blob || !navigator.clipboard || typeof ClipboardItem === "undefined") {
-            throw new Error("clipboard image unsupported");
-          }
-          await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-          toast("QR image copied — paste it into Messages or mail.", "ok");
-        } catch {
-          const a = document.createElement("a");
-          a.href = out.qr_svg_data_uri;
-          a.download = "findtrails-share-qr.svg";
-          a.click();
-          toast("Copying images isn't supported here — QR downloaded instead.", "warn");
-        }
-      });
-      result.querySelector(".share-link-copy").addEventListener("click", async () => {
-        try {
-          await navigator.clipboard.writeText(out.url);
-          toast("Link copied.", "ok");
-        } catch {
-          result.querySelector(".share-link-url").select();
-          toast("Copy failed — link selected, press Ctrl/Cmd+C.", "warn");
-        }
-      });
+      exactLinks = [out, ...exactLinks.filter((x) => x.id !== out.id)];
+      syncStagedCache();
+      _refreshActiveTripShareLinks();
+      showLinkResult(out, { reused: !!out.reused });
     } catch (err) {
       errEl.textContent = `${err.message} You can still use Copy file or Download from the Share menu.`;
       errEl.classList.remove("hidden");
-      btn.disabled = false;
-      btn.textContent = "Try again";
+      uploadBtn.disabled = false;
+      uploadBtn.textContent = "Try again";
     }
   });
+
+  if (exactLinks.length > 0) {
+    const primary = exactLinks[0];
+    showLinkResult(primary, { reused: true });
+    // Quietly verify with the host so an early remote eviction never leaves a dead QR on screen.
+    if (primary.id) {
+      api(`/api/share/links/${encodeURIComponent(primary.id)}/verify`, { method: "POST" })
+        .then((v) => {
+          if (!document.body.contains(overlay)) return;
+          if (v && v.alive === false) {
+            exactLinks = exactLinks.filter((x) => x.id !== primary.id);
+            syncStagedCache();
+            _refreshActiveTripShareLinks();
+            if (activeShownLink?.id === primary.id) {
+              if (exactLinks.length > 0) {
+                showLinkResult(exactLinks[0], { reused: true });
+              } else {
+                showConsentView({
+                  forceNew: true,
+                  noticeMsg: "That previous link is no longer live on the host — upload a fresh link below.",
+                });
+              }
+            }
+          } else if (v?.link && activeShownLink?.id === primary.id) {
+            activeShownLink = v.link;
+            resultEl.querySelector(".share-link-meta").textContent =
+              `${v.link.filename || names} via ${v.link.host} · ${v.link.expiry_label}. ` +
+              "Your friend can scan the QR code or open the link to download.";
+          }
+        })
+        .catch(() => {});
+    }
+  } else {
+    showConsentView({ forceNew: false });
+  }
 }
 
 /* ---- Share descriptors per surface ---- */
@@ -12708,8 +13150,11 @@ window.openDeleteTrailModal = (id, fallbackName) => {
   pendingDeleteTrailId = id;
   document.getElementById("delete-trail-name").textContent =
     (t && t.name) || fallbackName || "this trail";
-  document.getElementById("delete-trail-subtitle").textContent =
-    (t && [t.state, t.country].filter(Boolean).join(", ")) || "Saved trail";
+  const baseSub = (t && [t.state, t.country].filter(Boolean).join(", ")) || "Saved trail";
+  const tripNames = (typeof tripsState !== "undefined" && tripsState.memberships?.[String(id)]) || [];
+  document.getElementById("delete-trail-subtitle").textContent = tripNames.length
+    ? `${baseSub} • Also removes from trip: ${tripNames.join(", ")}`
+    : baseSub;
   document.getElementById("delete-trail-from-disk").checked = true;
   document.getElementById("delete-trail-modal").classList.remove("hidden");
 };
@@ -12743,7 +13188,30 @@ document.getElementById("btn-confirm-delete-trail").addEventListener("click", as
       updateSelectedTrailStyle();
       clearSelectedTrailCallout();
     }
+    // Sync Explore features & trip memberships immediately if deleted from Explore or My Trails.
+    const libCacheKey = `library::${id}`;
+    exploreFeatures = (exploreFeatures || []).filter((f) => {
+      const fp = f.properties || {};
+      if (fp.cache_key === libCacheKey) return false;
+      if (fp.source === "library" && Number(fp.library_id) === Number(id)) return false;
+      if (Number(fp.library_id) === Number(id) || (fp.already_downloaded && String(fp.name || "").trim().toLowerCase() === String(name || "").trim().toLowerCase())) {
+        fp.already_downloaded = false;
+        delete fp.library_id;
+      }
+      return true;
+    });
+    exploreCheckedKeys.delete(libCacheKey);
+    if (exploreFocusedKey === libCacheKey) {
+      exploreFocusedKey = null;
+      if (exploreFocusPopup) { try { exploreFocusPopup.remove(); } catch {} exploreFocusPopup = null; }
+      closeExploreElevationDrawer();
+    }
     await refreshLibrary();
+    await loadTripMemberships();
+    if (typeof tripsState !== "undefined" && tripsState.loaded) {
+      loadTrips();
+    }
+    if (exploreMapLoaded) renderExploreLayer();
     toast(`Deleted "${name}"`, "ok");
   } catch (err) {
     toast(`Delete failed: ${err.message}`, "err");
@@ -13978,7 +14446,10 @@ document.addEventListener("keydown", (e) => {
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable) {
     return;
   }
-  if (document.activeElement?.id === "trip-workspace-resizer") return;
+  if (
+    document.activeElement?.id === "trip-workspace-resizer" ||
+    document.activeElement?.id === "explore-sidebar-resizer"
+  ) return;
   if (document.querySelector(".modal-backdrop:not(.hidden)")) return;
 
   const isExploreActive = document.getElementById("tab-explore")?.classList.contains("active");
@@ -14216,6 +14687,7 @@ function collectUiState() {
       hideSaved: !!document.getElementById("explore-hide-saved")?.checked,
       listFilter: document.getElementById("explore-list-filter")?.value || "",
       filterPos: _exploreFilterPos ? { left: _exploreFilterPos.left, top: _exploreFilterPos.top } : null,
+      sidebarWidth: _exploreSidebarWidthPx || null,
     },
     discover: {
       source: document.getElementById("discover-source")?.value || "all",
@@ -14241,6 +14713,7 @@ function collectUiState() {
     },
     library: {
       filters: _serializeChipState(libFilterState),
+      sortBy: document.getElementById("lib-sort")?.value || "location",
     },
     snapshot: {
       includeGps: document.getElementById("snapshot-include-gps")?.checked !== false,
@@ -14400,6 +14873,9 @@ function applyRestoredUiState(saved) {
       if (saved.explore.filterPos && Number.isFinite(Number(saved.explore.filterPos.left)) && Number.isFinite(Number(saved.explore.filterPos.top))) {
         _applyExploreFilterPos(saved.explore.filterPos, { persist: false });
       }
+      if (Number.isFinite(Number(saved.explore.sidebarWidth)) && Number(saved.explore.sidebarWidth) >= 220) {
+        _applyExploreSidebarWidth(Number(saved.explore.sidebarWidth), { persist: false });
+      }
     }
 
     // 2. Trail Search (Discover) form, filters & results
@@ -14449,10 +14925,15 @@ function applyRestoredUiState(saved) {
       }
     }
 
-    // 3b. My Trails chip filters (activity/mode/difficulty; absent in
-    // older saved state -> defaults, Unknown difficulty on)
-    if (saved.library?.filters) {
-      _restoreChipState(libFilterState, saved.library.filters);
+    // 3b. My Trails chip filters & sort order (absent in older saved state -> defaults)
+    if (saved.library) {
+      const sortEl = document.getElementById("lib-sort");
+      if (sortEl && saved.library.sortBy && [...sortEl.options].some((o) => o.value === saved.library.sortBy)) {
+        sortEl.value = saved.library.sortBy;
+      }
+      if (saved.library.filters) {
+        _restoreChipState(libFilterState, saved.library.filters);
+      }
       renderTrailList();
       _applyLibraryGeometry(getFilteredLibraryTrails());
     }
@@ -14539,6 +15020,7 @@ window.addEventListener("pageshow", (e) => {
    trails are never copied or deleted by trip actions. */
 const tripsState = {
   trips: [],
+  activeShareLinks: {}, // trip_id -> latest active uploaded share link summary
   loaded: false, // first /api/trips response landed
   loading: false,
   loadError: null,
@@ -14651,6 +15133,7 @@ async function loadTrips() {
   try {
     const data = await api(`/api/trips?include_archived=${tripsState.showArchived ? "true" : "false"}`);
     tripsState.trips = data.trips || [];
+    tripsState.activeShareLinks = data.active_share_links || {};
     tripsState.loadError = null;
     tripsState.loaded = true;
   } catch (err) {
@@ -14696,9 +15179,28 @@ function renderTripsList() {
     </div>`;
     return;
   }
-  el.innerHTML = tripsState.trips.map((trip) => `
-    <article class="card trip-card ${trip.archived ? "archived" : ""}" data-trip-id="${Number(trip.id)}" tabindex="0" role="button" aria-label="Open trip ${escapeHtml(trip.name)}">
-      <div class="trip-card-title">🧳 ${escapeHtml(trip.name)}${trip.archived ? ' <span class="mini-tag">Archived</span>' : ""}</div>
+  el.innerHTML = tripsState.trips.map((trip) => {
+    const tid = Number(trip.id);
+    const hasTrails = Number(trip.trail_count) > 0;
+    const liveLink = tripsState.activeShareLinks?.[String(tid)] || null;
+    const liveBadge = liveLink
+      ? ` <span class="mini-tag trip-live-link-badge" title="Active share link on ${escapeHtml(liveLink.host || "host")} (${escapeHtml(liveLink.expiry_label || "still live")})">🔗 Live link</span>`
+      : "";
+    const shareTitle = hasTrails
+      ? (liveLink
+        ? `Share trip (${liveLink.expiry_label || "active link ready"}) — link + QR, copy file, reveal, or download`
+        : "Share trip — free upload link + QR code, copy file, reveal, or download")
+      : "Add at least one trail to share this trip";
+    return `
+    <article class="card trip-card ${trip.archived ? "archived" : ""}" data-trip-id="${tid}" tabindex="0" role="button" aria-label="Open trip ${escapeHtml(trip.name)}">
+      <div class="trip-card-head">
+        <div class="trip-card-title">🧳 ${escapeHtml(trip.name)}${trip.archived ? ' <span class="mini-tag">Archived</span>' : ""}${liveBadge}</div>
+        <button class="btn btn-sm trip-card-share-btn" type="button"
+          data-trip-action="share-trip" data-id="${tid}"
+          aria-haspopup="menu" aria-expanded="false"
+          ${hasTrails ? "" : "disabled"}
+          title="${escapeHtml(shareTitle)}">Share…</button>
+      </div>
       <div class="muted small">📅 ${escapeHtml(_tripDateLabel(trip))}${trip.area_label ? ` • 📍 ${escapeHtml(trip.area_label)}` : ""}</div>
       <div class="trip-card-stats">
         <span>${trip.trail_count} trail${trip.trail_count === 1 ? "" : "s"}</span>
@@ -14707,7 +15209,8 @@ function renderTripsList() {
         ${trip.total_est_minutes ? `<span title="Estimated total moving time at your pace settings">⏱ ~${escapeHtml(fmtRawDuration(trip.total_est_minutes))}</span>` : ""}
       </div>
       ${trip.notes ? `<p class="trip-card-notes">${escapeHtml(trip.notes)}</p>` : ""}
-    </article>`).join("");
+    </article>`;
+  }).join("");
 }
 
 function _renderPendingAreaAttachBanner() {
@@ -18465,6 +18968,10 @@ document.addEventListener("click", (e) => {
     openTripForm();
   } else if (action === "retry-trips") {
     loadTrips();
+  } else if (action === "share-trip") {
+    const trip = tripsState.trips.find((t) => Number(t.id) === id)
+      || (Number(tripsState.current?.id) === id ? tripsState.current : null);
+    if (trip) openShareMenu(el, _tripShareDescriptor(trip));
   } else if (action === "create-from-pending-area") {
     const pa = tripsState.pendingAreaAttach;
     tripsState.pendingAreaAttach = null;
@@ -18554,7 +19061,7 @@ document.addEventListener("click", (e) => {
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Enter" && e.key !== " ") return;
   const card = e.target.closest?.(".trip-card");
-  if (card) {
+  if (card && !e.target.closest("button, a, input, select")) {
     e.preventDefault();
     const tid = Number(card.dataset.tripId);
     if (tripsState.pendingAreaAttach) _attachPendingAreaToTrip(tid);
@@ -18859,7 +19366,105 @@ document.getElementById("btn-device-courses-offload")?.addEventListener("click",
 });
 
 
-/* ==================== 3D SATELLITE DRONE FLYOVER ==================== */
+/* ==================== MOVEABLE MAP POPUPS ==================== */
+(function _initDraggableMapPopups() {
+  let dragState = null;
+
+  document.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    const content = e.target.closest?.(".maplibregl-popup-content");
+    if (!content) return;
+    if (e.target.closest("button, a, input, select, textarea, label, [role='button'], [role='menuitem']")) {
+      return;
+    }
+    const popup = content.closest(".maplibregl-popup");
+    const mapContainer = popup?.closest(".maplibregl-map");
+    if (!popup || !mapContainer) return;
+    dragState = {
+      popup,
+      content,
+      mapContainer,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      baseDx: Number(popup._dragDx || 0),
+      baseDy: Number(popup._dragDy || 0),
+      moved: false,
+    };
+  }, true);
+
+  document.addEventListener("pointermove", (e) => {
+    if (!dragState || e.pointerId !== dragState.pointerId) return;
+    const rawDx = e.clientX - dragState.startX;
+    const rawDy = e.clientY - dragState.startY;
+    if (!dragState.moved) {
+      if (Math.hypot(rawDx, rawDy) < 4) return;
+      dragState.moved = true;
+      dragState.popup.classList.add("popup-dragging", "popup-moved");
+      try { dragState.content.setPointerCapture(e.pointerId); } catch {}
+    }
+    e.preventDefault();
+    e.stopPropagation();
+
+    let nextDx = dragState.baseDx + rawDx;
+    let nextDy = dragState.baseDy + rawDy;
+
+    // Keep at least a grab-able margin inside the map viewport so the popup can never get lost.
+    const mapRect = dragState.mapContainer.getBoundingClientRect();
+    const popRect = dragState.popup.getBoundingClientRect();
+    const curDx = Number(dragState.popup._dragDx || 0);
+    const curDy = Number(dragState.popup._dragDy || 0);
+    const unshiftedLeft = popRect.left - curDx;
+    const unshiftedTop = popRect.top - curDy;
+    const minLeft = mapRect.left - popRect.width + 56;
+    const maxLeft = mapRect.right - 56;
+    const minTop = mapRect.top + 6;
+    const maxTop = mapRect.bottom - 40;
+
+    nextDx = Math.max(minLeft - unshiftedLeft, Math.min(maxLeft - unshiftedLeft, nextDx));
+    nextDy = Math.max(minTop - unshiftedTop, Math.min(maxTop - unshiftedTop, nextDy));
+
+    dragState.popup._dragDx = nextDx;
+    dragState.popup._dragDy = nextDy;
+    dragState.popup.style.left = `${Math.round(nextDx)}px`;
+    dragState.popup.style.top = `${Math.round(nextDy)}px`;
+  }, true);
+
+  const finishDrag = (e) => {
+    if (!dragState || e.pointerId !== dragState.pointerId) return;
+    const wasMoved = dragState.moved;
+    dragState.popup.classList.remove("popup-dragging");
+    if (wasMoved) {
+      try { dragState.content.releasePointerCapture(e.pointerId); } catch {}
+      // Suppress synthetic click after dragging a popup so nothing underneath triggers.
+      const swallowClick = (ev) => {
+        ev.stopPropagation();
+        ev.preventDefault();
+      };
+      document.addEventListener("click", swallowClick, { capture: true, once: true });
+      setTimeout(() => document.removeEventListener("click", swallowClick, true), 80);
+    }
+    dragState = null;
+  };
+  document.addEventListener("pointerup", finishDrag, true);
+  document.addEventListener("pointercancel", finishDrag, true);
+
+  // Double-click a moved popup's background/title to snap it back to its trail anchor.
+  document.addEventListener("dblclick", (e) => {
+    const content = e.target.closest?.(".maplibregl-popup-content");
+    if (!content) return;
+    if (e.target.closest("button, a, input, select, textarea, label")) return;
+    const popup = content.closest(".maplibregl-popup");
+    if (!popup || !popup.classList.contains("popup-moved")) return;
+    popup._dragDx = 0;
+    popup._dragDy = 0;
+    popup.style.left = "0px";
+    popup.style.top = "0px";
+    popup.classList.remove("popup-moved");
+  });
+})();
+
+/* ==================== 3D SATELLITE DRONE CHASE ==================== */
 /* Pure flight-math helpers (kept self-contained & testable). */
 function _droneHaversineM(lat1, lon1, lat2, lon2) {
   const R = 6371000;
@@ -19238,10 +19843,10 @@ function _syncDroneButtons() {
       const hasSelTrail = tripsState.selectedTrailId != null;
       const hasSelConn = tripsState.selectedConnectorLeg != null;
       tripBtn.title = hasSelTrail
-        ? "3D Satellite Drone Flyover of the selected trail"
+        ? "3D Satellite Drone Chase of the selected trail"
         : hasSelConn
-          ? "3D Satellite Drone Flyover of the selected connector"
-          : "3D Satellite Drone Flyover of the entire combined trip";
+          ? "3D Satellite Drone Chase of the selected connector"
+          : "3D Satellite Drone Chase of the entire combined trip";
     }
   }
 }
@@ -19508,7 +20113,7 @@ function _droneTick(ts) {
     _updateDroneHud(_dronePoseAt(_droneState.path, 1));
     // Hold the finish reveal briefly, then return the map to its exact pre-drone state.
     if (!_droneState.finishTimer) {
-      toast("Drone flyover complete — restoring your previous map view…");
+      toast("Drone chase complete — restoring your previous map view…");
       _droneState.finishTimer = setTimeout(() => {
         _droneState.finishTimer = null;
         if (_droneState.active && _droneState.u >= 1) stopDroneFlight({ restoreCamera: true });
@@ -19731,7 +20336,7 @@ async function startDroneFlight({ mode, map, name, rawCoords, sourceKey = null }
 
   const path = _droneBuildPath(rawCoords);
   if (!path) {
-    toast("Trail needs at least 2 valid points for a Drone Flyover.", "warn");
+    toast("Trail needs at least 2 valid points for a Drone Chase.", "warn");
     return;
   }
 
@@ -19818,7 +20423,7 @@ function _droneIsRunningFor(mode, key) {
   return _droneState.active && _droneState.mode === mode && _droneState.sourceKey === String(key);
 }
 
-/* ---- Drone Fly Launchers per Tab ---- */
+/* ---- Drone Chase Launchers per Tab ---- */
 document.getElementById("btn-map-drone")?.addEventListener("click", async () => {
   const tid = state.selectedTrailId;
   if (tid != null && _droneIsRunningFor("map", `map:${tid}`)) {
@@ -19834,7 +20439,7 @@ document.getElementById("btn-map-drone")?.addEventListener("click", async () => 
     const rawCoords = _droneFlattenGeojson(geom);
     await startDroneFlight({ mode: "map", map: state.map, name: trail.name, rawCoords, sourceKey: `map:${tid}` });
   } catch (err) {
-    toast(`Could not start Drone Flyover: ${err.message || err}`, "err");
+    toast(`Could not start Drone Chase: ${err.message || err}`, "err");
   }
 });
 
