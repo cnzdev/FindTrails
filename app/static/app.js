@@ -1424,6 +1424,7 @@ function initMap() {
       if (!f) return;
       if (f.properties?.id != null) {
         const clickedId = Number(f.properties.id);
+        _droneYieldToSelection("map", `map:${clickedId}`);
         state.selectedTrailId = clickedId;
         clearSelectedTrailCallout();
         renderTrailList();
@@ -2914,6 +2915,7 @@ function showSelectedTrailCallout(trail) {
 window.zoomToTrail = (id) => {
   const t = state.trails.find((x) => x.id === id);
   if (!t || !state.map) return;
+  _droneYieldToSelection("map", `map:${id}`);
   state.selectedTrailId = id;
   renderTrailList();
   updateSelectedTrailStyle();
@@ -5608,6 +5610,7 @@ if (_btnCloseExploreElev) {
 }
 
 window.focusExploreTrail = (key) => {
+  _droneYieldToSelection("explore", `explore:${key}`);
   if (exploreFocusPopup) {
     exploreFocusPopup.remove();
     exploreFocusPopup = null;
@@ -16639,6 +16642,7 @@ function _focusTripTrail(trailId, { fit = true } = {}) {
   const trip = tripsState.current;
   const member = (trip?.trails || []).find((m) => m.id === trailId);
   if (!member) return;
+  _droneYieldToSelection("trip", `trip:t${trailId}`);
   tripsState.selectedTrailId = trailId;
   tripsState.selectedConnectorLeg = null;
   renderTripDetail(false);
@@ -19198,6 +19202,8 @@ const _droneState = {
   totalDurS: 48,
   rafId: 0,
   lastTs: 0,
+  sourceKey: null,
+  finishTimer: null,
   smoothedCenter: null,
   smoothedBearing: null,
   safeZoomBack: 0,
@@ -19240,9 +19246,52 @@ function _syncDroneButtons() {
   }
 }
 
+/* Stop an active drone flight when the user picks a DIFFERENT trail/connector,
+   restoring the pre-drone basemap/terrain without yanking the camera back to the
+   previous trail (the new selection's own fitBounds takes over). */
+function _droneYieldToSelection(mode, key) {
+  if (!_droneState.active) return;
+  if (mode && _droneState.mode !== mode) return;
+  if (key != null && _droneState.sourceKey === String(key)) return;
+  stopDroneFlight({ restoreCamera: false });
+}
+
+function _clearDroneFinishTimer() {
+  if (_droneState.finishTimer) {
+    clearTimeout(_droneState.finishTimer);
+    _droneState.finishTimer = null;
+  }
+}
+
 function _ensureDroneMarkerLayers(targetMap) {
   if (!targetMap) return;
   try {
+    // Dedicated route overlay for the flown path so the GPX line is ALWAYS drawn on the
+    // 3D map immediately, independent of library/explore/trip layer loading state.
+    if (!targetMap.getSource("drone-route")) {
+      targetMap.addSource("drone-route", {
+        type: "geojson",
+        data: { type: "FeatureCollection", features: [] },
+      });
+    }
+    if (!targetMap.getLayer("drone-route-casing")) {
+      targetMap.addLayer({
+        id: "drone-route-casing",
+        type: "line",
+        source: "drone-route",
+        layout: { "line-join": "round", "line-cap": "round" },
+        paint: { "line-color": "#0b1220", "line-width": 6.5, "line-opacity": 0.75 },
+      });
+    }
+    if (!targetMap.getLayer("drone-route-line")) {
+      targetMap.addLayer({
+        id: "drone-route-line",
+        type: "line",
+        source: "drone-route",
+        layout: { "line-join": "round", "line-cap": "round" },
+        paint: { "line-color": "#ff6b2b", "line-width": 3.6, "line-opacity": 1 },
+      });
+    }
     if (!targetMap.getSource("drone-marker")) {
       targetMap.addSource("drone-marker", {
         type: "geojson",
@@ -19285,6 +19334,20 @@ function _removeDroneMarkerLayers(targetMap) {
     if (targetMap.getLayer("drone-marker-dot")) targetMap.removeLayer("drone-marker-dot");
     if (targetMap.getLayer("drone-marker-halo")) targetMap.removeLayer("drone-marker-halo");
     if (targetMap.getSource("drone-marker")) targetMap.removeSource("drone-marker");
+    if (targetMap.getLayer("drone-route-line")) targetMap.removeLayer("drone-route-line");
+    if (targetMap.getLayer("drone-route-casing")) targetMap.removeLayer("drone-route-casing");
+    if (targetMap.getSource("drone-route")) targetMap.removeSource("drone-route");
+  } catch {}
+}
+
+function _setDroneRoute(targetMap, path) {
+  if (!targetMap || !targetMap.getSource("drone-route")) return;
+  const coords = (path?.pts || []).map((p) => [p.lon, p.lat]);
+  const features = coords.length >= 2
+    ? [{ type: "Feature", geometry: { type: "LineString", coordinates: coords }, properties: {} }]
+    : [];
+  try {
+    targetMap.getSource("drone-route").setData({ type: "FeatureCollection", features });
   } catch {}
 }
 
@@ -19443,7 +19506,14 @@ function _droneTick(ts) {
   if (_droneState.u >= 1) {
     _droneState.paused = true;
     _updateDroneHud(_dronePoseAt(_droneState.path, 1));
-    toast("Drone flyover complete — press Play to replay or Exit to restore view.");
+    // Hold the finish reveal briefly, then return the map to its exact pre-drone state.
+    if (!_droneState.finishTimer) {
+      toast("Drone flyover complete — restoring your previous map view…");
+      _droneState.finishTimer = setTimeout(() => {
+        _droneState.finishTimer = null;
+        if (_droneState.active && _droneState.u >= 1) stopDroneFlight({ restoreCamera: true });
+      }, 1800);
+    }
   }
   _droneState.rafId = requestAnimationFrame(_droneTick);
 }
@@ -19534,6 +19604,10 @@ function _restoreMapAfterDrone(saved, targetMap, { restoreCamera = true } = {}) 
 
   if (!wasTerrain) {
     try { targetMap.setTerrain(null); } catch {}
+    if (!restoreCamera) {
+      // Flatten tilt so the next selection's fitBounds lands in the user's normal 2D view.
+      try { targetMap.stop(); targetMap.jumpTo({ pitch: saved.pitch ?? 0, bearing: saved.bearing ?? 0 }); } catch {}
+    }
   }
 
   if (mode === "map") {
@@ -19593,6 +19667,7 @@ function _restoreMapAfterDrone(saved, targetMap, { restoreCamera = true } = {}) 
 
   if (restoreCamera && saved.center) {
     try {
+      targetMap.stop();
       targetMap.easeTo({
         center: saved.center,
         zoom: saved.zoom,
@@ -19614,6 +19689,7 @@ function stopDroneFlight({ restoreCamera = true } = {}) {
     clearTimeout(_droneState.prepTimer);
     _droneState.prepTimer = null;
   }
+  _clearDroneFinishTimer();
   const m = _droneState.map;
   const saved = _droneState.saved;
   if (m) {
@@ -19633,6 +19709,7 @@ function stopDroneFlight({ restoreCamera = true } = {}) {
   _droneState.mode = null;
   _droneState.path = null;
   _droneState.saved = null;
+  _droneState.sourceKey = null;
   _droneState.pauseHandler = null;
   _droneState.smoothedCenter = null;
   _droneState.smoothedBearing = null;
@@ -19644,12 +19721,12 @@ function stopDroneFlight({ restoreCamera = true } = {}) {
   _syncDroneButtons();
 }
 
-async function startDroneFlight({ mode, map, name, rawCoords }) {
+async function startDroneFlight({ mode, map, name, rawCoords, sourceKey = null }) {
   if (!MAPLIBRE_AVAILABLE || !map) return;
   if (_droneState.active) {
-    const sameMode = _droneState.mode === mode;
-    stopDroneFlight({ restoreCamera: sameMode });
-    if (sameMode) return;
+    // Switching to a different trail: restore pre-drone basemap/terrain first (without
+    // flying back to the old trail) so the new flight captures a clean pre-drone state.
+    stopDroneFlight({ restoreCamera: false });
   }
 
   const path = _droneBuildPath(rawCoords);
@@ -19662,10 +19739,13 @@ async function startDroneFlight({ mode, map, name, rawCoords }) {
   // Auto-scale total duration (Act 1 overview + transition + Act 2 chase follow).
   const totalDurS = Math.max(34, Math.min(72, 34 + totalKm * 2.8));
 
+  try { map.stop(); } catch {}
   const saved = _switchMapForDrone(mode, map);
   map._droneFlightActive = true;
   map.getContainer?.()?.classList.add("drone-active");
   _ensureDroneMarkerLayers(map);
+  _setDroneRoute(map, path);
+  _setDroneMarker(map, path.pts[0]);
 
   const demId = mode === "map" ? "terrain-dem" : mode === "explore" ? "explore-terrain-dem" : "trip-terrain-dem";
   const isActiveFn = () => _droneState.active && _droneState.map === map;
@@ -19676,6 +19756,7 @@ async function startDroneFlight({ mode, map, name, rawCoords }) {
   _droneState.mode = mode;
   _droneState.map = map;
   _droneState.name = name || "Trail";
+  _droneState.sourceKey = sourceKey != null ? String(sourceKey) : null;
   _droneState.path = path;
   _droneState.u = 0;
   _droneState.totalDurS = totalDurS;
@@ -19730,16 +19811,20 @@ async function startDroneFlight({ mode, map, name, rawCoords }) {
   _droneState.prepTimer = setTimeout(() => {
     _droneState.prepTimer = null;
     if (_droneState.preparing && _droneState.map === map) launch();
-  }, 1400);
+  }, 2200);
+}
+
+function _droneIsRunningFor(mode, key) {
+  return _droneState.active && _droneState.mode === mode && _droneState.sourceKey === String(key);
 }
 
 /* ---- Drone Fly Launchers per Tab ---- */
 document.getElementById("btn-map-drone")?.addEventListener("click", async () => {
-  if (_droneState.active && _droneState.mode === "map") {
+  const tid = state.selectedTrailId;
+  if (tid != null && _droneIsRunningFor("map", `map:${tid}`)) {
     stopDroneFlight({ restoreCamera: true });
     return;
   }
-  const tid = state.selectedTrailId;
   if (tid == null || !state.map || !state.mapLoaded) return;
   const trail = (state.trails || []).find((t) => Number(t.id) === Number(tid));
   if (!trail) return;
@@ -19747,14 +19832,14 @@ document.getElementById("btn-map-drone")?.addEventListener("click", async () => 
     const detail = await api(`/api/trails/${tid}`);
     const geom = detail?.geojson || trail.geojson;
     const rawCoords = _droneFlattenGeojson(geom);
-    await startDroneFlight({ mode: "map", map: state.map, name: trail.name, rawCoords });
+    await startDroneFlight({ mode: "map", map: state.map, name: trail.name, rawCoords, sourceKey: `map:${tid}` });
   } catch (err) {
     toast(`Could not start Drone Flyover: ${err.message || err}`, "err");
   }
 });
 
 document.getElementById("btn-explore-drone")?.addEventListener("click", async () => {
-  if (_droneState.active && _droneState.mode === "explore") {
+  if (exploreFocusedKey && _droneIsRunningFor("explore", `explore:${exploreFocusedKey}`)) {
     stopDroneFlight({ restoreCamera: true });
     return;
   }
@@ -19767,11 +19852,17 @@ document.getElementById("btn-explore-drone")?.addEventListener("click", async ()
     map: exploreMap,
     name: feat.properties?.name || "Explore Trail",
     rawCoords,
+    sourceKey: `explore:${exploreFocusedKey}`,
   });
 });
 
 document.getElementById("btn-trip-drone")?.addEventListener("click", async () => {
-  if (_droneState.active && _droneState.mode === "trip") {
+  const tripKey = tripsState.selectedTrailId != null
+    ? `trip:t${tripsState.selectedTrailId}`
+    : tripsState.selectedConnectorLeg != null
+      ? `trip:c${tripsState.selectedConnectorLeg}`
+      : `trip:all:${tripsState.current?.id ?? ""}`;
+  if (_droneIsRunningFor("trip", tripKey)) {
     stopDroneFlight({ restoreCamera: true });
     return;
   }
@@ -19811,7 +19902,7 @@ document.getElementById("btn-trip-drone")?.addEventListener("click", async () =>
     }
   }
 
-  await startDroneFlight({ mode: "trip", map: tripsState.map, name, rawCoords });
+  await startDroneFlight({ mode: "trip", map: tripsState.map, name, rawCoords, sourceKey: tripKey });
 });
 
 /* ---- Drone HUD Controls ---- */
@@ -19820,6 +19911,7 @@ document.getElementById("btn-drone-exit")?.addEventListener("click", () => {
 });
 document.getElementById("btn-drone-play")?.addEventListener("click", () => {
   if (!_droneState.active || _droneState.preparing) return;
+  _clearDroneFinishTimer();
   if (_droneState.u >= 1) {
     _droneState.u = 0;
     _droneState.smoothedCenter = null;
@@ -19832,6 +19924,7 @@ document.getElementById("btn-drone-play")?.addEventListener("click", () => {
 document.getElementById("btn-drone-overview")?.addEventListener("click", () => {
   if (!_droneState.active || !_droneState.path) return;
   _droneState.preparing = false;
+  _clearDroneFinishTimer();
   _droneState.u = 0;
   _droneState.paused = false;
   _droneState.lastTs = 0;
@@ -19842,6 +19935,7 @@ document.getElementById("btn-drone-overview")?.addEventListener("click", () => {
 document.getElementById("btn-drone-follow")?.addEventListener("click", () => {
   if (!_droneState.active || !_droneState.path) return;
   _droneState.preparing = false;
+  _clearDroneFinishTimer();
   _droneState.u = 0.44;
   _droneState.paused = false;
   _droneState.lastTs = 0;
@@ -19859,6 +19953,7 @@ document.getElementById("btn-drone-speed")?.addEventListener("click", () => {
 document.getElementById("drone-hud-scrubber")?.addEventListener("input", (e) => {
   if (!_droneState.active || !_droneState.path) return;
   _droneState.preparing = false;
+  _clearDroneFinishTimer();
   _droneState.u = Math.max(0, Math.min(1, Number(e.target.value) / 1000));
   _droneState.smoothedCenter = null;
   _droneState.smoothedBearing = null;

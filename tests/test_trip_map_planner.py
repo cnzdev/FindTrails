@@ -76,6 +76,15 @@ def test_drone_flyover_wiring_and_pose_math():
     assert ".drone-active .maplibregl-popup" in CSS
     assert "function startDroneFlight" in JS and "function stopDroneFlight" in JS
     assert "drone-active" in JS and "smoothedCenter" in JS
+    # Switching trails mid-drone must restore pre-drone state without flying back to the old trail.
+    assert "function _droneYieldToSelection" in JS
+    assert JS.count("_droneYieldToSelection(") >= 5
+    assert "_droneIsRunningFor(" in JS and "sourceKey" in JS
+    # Flight auto-restores the pre-drone map view on completion.
+    assert "finishTimer" in JS and "restoring your previous map view" in JS
+    # Flown route is always drawn via a dedicated overlay (not dependent on other layers).
+    assert '"drone-route"' in JS and "_setDroneRoute(map, path)" in JS
+    assert "if (sameMode) return;" not in JS
     assert "m.queryTerrainElevation" in JS and "minAglM" in JS
 
     node = shutil.which("node")
