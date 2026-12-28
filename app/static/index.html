@@ -227,33 +227,37 @@
         </div>
 
         <div id="trip-detail-view" class="hidden">
-          <button class="btn btn-sm btn-ghost" id="btn-trip-back" type="button">← All trips</button>
-          <div class="trip-detail-header">
-            <div>
-              <h2 id="trip-detail-name"></h2>
-              <div class="muted small" id="trip-detail-meta"></div>
-              <p class="trip-detail-notes" id="trip-detail-notes"></p>
+          <div class="trip-detail-topbar">
+            <div class="trip-detail-header">
+              <div class="trip-detail-title-col">
+                <div class="trip-detail-title-row">
+                  <button class="btn btn-sm btn-ghost" id="btn-trip-back" type="button">← All trips</button>
+                  <h2 id="trip-detail-name"></h2>
+                </div>
+                <div class="muted small" id="trip-detail-meta"></div>
+                <p class="trip-detail-notes" id="trip-detail-notes"></p>
+              </div>
+              <div class="trip-detail-actions">
+                <button class="btn btn-sm" id="btn-trip-toggle-area" type="button" title="Browse and add trails from this trip's Explore area">🧭 Area Trails</button>
+                <button class="btn btn-primary btn-sm" id="btn-trip-add-trails" type="button">＋ Add trails</button>
+                <button class="btn btn-sm" id="btn-trip-send" type="button" title="Send every trail in this trip to a plugged-in Garmin in one operation">↗ Send trip to device</button>
+                <button class="btn btn-sm" id="btn-trip-export" type="button" title="Download this trip's GPX files as a .zip">Export .zip</button>
+                <button class="btn btn-sm" id="btn-trip-share" type="button" aria-haspopup="menu" aria-expanded="false" title="Share, copy, reveal, or download this trip's GPX files">Share…</button>
+                <label class="trips-archived-toggle" title="Prefix course names with their trip date (2027-04-12 Trail Name) so they sort chronologically on the device. Copies only — library trails are untouched."><input type="checkbox" id="trip-date-prefix" checked /> Date-prefix names</label>
+                <label class="trips-archived-toggle" title="Rebuild Left/Right course points from each trail's geometry so the watch prompts at turns."><input type="checkbox" id="trip-turn-cues" checked /> Turn cues</label>
+                <button class="btn btn-sm btn-ghost" id="btn-trip-edit" type="button">Edit details</button>
+                <button class="btn btn-sm btn-ghost" id="btn-trip-duplicate" type="button">Duplicate</button>
+                <button class="btn btn-sm btn-ghost" id="btn-trip-archive" type="button">Archive</button>
+                <button class="btn btn-sm btn-ghost btn-danger-ghost" id="btn-trip-delete" type="button">🗑 Delete trip</button>
+              </div>
             </div>
-            <div class="trip-detail-actions">
-              <button class="btn btn-sm" id="btn-trip-toggle-area" type="button" title="Browse and add trails from this trip's Explore area">🧭 Area Trails</button>
-              <button class="btn btn-primary" id="btn-trip-add-trails" type="button">＋ Add trails</button>
-              <button class="btn" id="btn-trip-send" type="button" title="Send every trail in this trip to a plugged-in Garmin in one operation">↗ Send trip to device</button>
-              <button class="btn" id="btn-trip-export" type="button" title="Download this trip's GPX files as a .zip">Export .zip</button>
-              <button class="btn" id="btn-trip-share" type="button" aria-haspopup="menu" aria-expanded="false" title="Share, copy, reveal, or download this trip's GPX files">Share…</button>
-              <label class="trips-archived-toggle" title="Prefix course names with their trip date (2027-04-12 Trail Name) so they sort chronologically on the device. Copies only — library trails are untouched."><input type="checkbox" id="trip-date-prefix" checked /> Date-prefix names</label>
-              <label class="trips-archived-toggle" title="Rebuild Left/Right course points from each trail's geometry so the watch prompts at turns."><input type="checkbox" id="trip-turn-cues" checked /> Turn cues</label>
-              <button class="btn btn-sm btn-ghost" id="btn-trip-edit" type="button">Edit details</button>
-              <button class="btn btn-sm btn-ghost" id="btn-trip-duplicate" type="button">Duplicate</button>
-              <button class="btn btn-sm btn-ghost" id="btn-trip-archive" type="button">Archive</button>
-              <button class="btn btn-sm btn-ghost btn-danger-ghost" id="btn-trip-delete" type="button">🗑 Delete trip</button>
-            </div>
+
+            <!-- INLINE INTERACTIVE LOOP / TRAIL CUT TOOLBAR -->
+            <div id="trip-cut-banner" class="trip-inline-banner trip-cut-banner hidden" role="region" aria-label="Split and discard trail section"></div>
+
+            <!-- INLINE USER-CONFIRMED REVERSAL PROMPT -->
+            <div id="trip-reversal-banner" class="trip-inline-banner trip-reversal-banner hidden" role="region" aria-label="Confirm suggested trail reversals"></div>
           </div>
-
-          <!-- INLINE INTERACTIVE LOOP / TRAIL CUT TOOLBAR -->
-          <div id="trip-cut-banner" class="trip-inline-banner trip-cut-banner hidden" role="region" aria-label="Split and discard trail section"></div>
-
-          <!-- INLINE USER-CONFIRMED REVERSAL PROMPT -->
-          <div id="trip-reversal-banner" class="trip-inline-banner trip-reversal-banner hidden" role="region" aria-label="Confirm suggested trail reversals"></div>
 
           <div class="trip-workspace-split" id="trip-workspace-split">
             <div class="trip-map-wrap" id="trip-map-wrap">
@@ -263,101 +267,116 @@
                   <button class="map-btn active" aria-pressed="true" data-layer="topo" type="button">Topo</button>
                   <button class="map-btn" data-layer="satellite" type="button">Satellite</button>
                 </div>
+                <button class="map-btn" id="btn-trip-terrain" type="button" title="Toggle 3D Mountain Terrain &amp; Tilt (Right-drag to rotate/tilt)">3D Terrain</button>
+                <button class="map-btn" id="btn-trip-box-zoom" type="button" title="Drag a box on the map to zoom into an area (or hold Shift + Drag anytime)">⬚ Box Zoom</button>
               </div>
               <div class="trip-map-legend" id="trip-map-legend">
                 <span><i class="legend-dot" style="background:#ff6b2b;"></i> Plan Trails</span>
                 <span><i class="legend-dot" style="background:#c084fc;"></i> Auto-Connector</span>
-                <span><i class="legend-dot" style="background:#64748b;"></i> Area Candidates</span>
+                <span><i class="legend-dot" style="background:#22c55e;"></i> Area Candidates</span>
               </div>
             </div>
 
-            <aside id="trip-area-panel" class="trip-area-panel hidden" aria-label="Trails in captured area">
-              <div class="trip-area-header">
-                <div>
-                  <strong>🧭 Area Trails <span class="muted" id="trip-area-count">(0)</span></strong>
-                  <div class="muted small" id="trip-area-subtitle">Trails discovered in region</div>
+            <div class="trip-workspace-resizer" id="trip-workspace-resizer" role="separator" aria-orientation="vertical" aria-label="Resize map and trails sidebar" tabindex="0" title="Drag to resize map and trails panel (double-click to reset)">
+              <span class="trip-resizer-grip" aria-hidden="true"></span>
+            </div>
+
+            <aside class="trip-right-pane" id="trip-right-pane" aria-label="Plan and available trails">
+              <section class="trip-selected-section" id="trip-selected-section" aria-label="Selected trails in plan">
+                <div class="trip-section-header">
+                  <strong>🗺 Selected Trails <span class="muted" id="trip-selected-count">(0)</span></strong>
+                  <span class="muted small">Drag ⠿ to reorder</span>
                 </div>
-                <div style="display:flex;align-items:center;gap:6px;">
-                  <label class="checkbox-inline small" title="Preview unselected area trails on the trip map">
-                    <input type="checkbox" id="trip-area-show-ghosts" checked /> Map preview
+                <div id="trip-trails-list" class="trip-trails-list"></div>
+              </section>
+
+              <!-- 3D CONNECTOR RULES & SUPER-SET GPX BAR -->
+              <div id="trip-connector-panel" class="card trip-connector-panel hidden">
+                <div class="trip-connector-top">
+                  <div>
+                    <strong>🔗 Connect Trails &amp; Plan GPX</strong>
+                    <div class="muted small" id="trip-connector-summary">Order 2 or more trails above, then generate 3D terrain + OSM path connectors between each trail's end and the next trail's start.</div>
+                  </div>
+                  <div class="trip-connector-btns">
+                    <button class="btn btn-primary btn-sm" id="btn-trip-generate-connectors" type="button" disabled>🔗 Find Connecting Paths</button>
+                    <button class="btn btn-sm btn-ghost hidden" id="btn-trip-clear-connectors" type="button">Clear Connectors</button>
+                  </div>
+                </div>
+
+                <div class="trip-rules-grid">
+                  <label class="field">
+                    <span>Activity Profile</span>
+                    <select id="trip-rule-activity" aria-label="Connector activity profile">
+                      <option value="hiking">Hiking</option>
+                      <option value="bike">Bike / MTB</option>
+                      <option value="horse">Horseback</option>
+                      <option value="ohv">4WD / OHV</option>
+                      <option value="ski">Ski / Snow</option>
+                    </select>
                   </label>
-                  <button class="btn btn-sm btn-ghost" id="btn-trip-area-close" type="button" aria-label="Hide area trails panel" title="Hide area trails panel">✕</button>
+                  <label class="field">
+                    <span>Max Grade (%)</span>
+                    <input type="number" id="trip-rule-grade" min="5" max="60" step="1" value="35" aria-label="Max connector grade percent" />
+                  </label>
+                  <label class="field">
+                    <span>Max Climb / Leg (ft)</span>
+                    <input type="number" id="trip-rule-max-gain-ft" min="50" max="30000" step="100" placeholder="No cap" aria-label="Optional max elevation gain per connector in feet" />
+                  </label>
+                  <label class="field">
+                    <span>Max Altitude (ft)</span>
+                    <input type="number" id="trip-rule-max-alt-ft" min="0" max="29000" step="250" placeholder="No ceiling" aria-label="Optional max absolute altitude ceiling in feet" />
+                  </label>
+                  <label class="field">
+                    <span>River Crossings</span>
+                    <select id="trip-rule-water" aria-label="Connector water crossing rule">
+                      <option value="bridges_only">Bridges Only</option>
+                      <option value="allow_fords">Allow Shallow Fords</option>
+                    </select>
+                  </label>
+                  <div class="trip-rules-checks">
+                    <label class="checkbox-inline small" title="Freeways & active railways are always blocked at-grade unless an overpass/underpass exists">
+                      <input type="checkbox" id="trip-rule-avoid-hwys" checked /> Avoid major highways
+                    </label>
+                    <label class="checkbox-inline small" title="Allow 3D DEM off-trail contour routing where no mapped path or road exists">
+                      <input type="checkbox" id="trip-rule-offtrail" checked /> Allow off-trail terrain
+                    </label>
+                  </div>
+                </div>
+
+                <div class="trip-superset-bar">
+                  <div class="trip-combined-totals small" id="trip-combined-totals"></div>
+                  <div class="trip-superset-controls">
+                    <input type="text" id="trip-superset-name" maxlength="120" aria-label="Combined plan GPX name" placeholder="Combined GPX name..." />
+                    <button class="btn btn-sm" id="btn-trip-save-gpx" type="button" title="Save all ordered trails + generated connectors + boundary markers as one GPX in My Trails">💾 Save Single GPX</button>
+                    <button class="btn btn-sm btn-primary" id="btn-trip-save-open-editor" type="button" title="Save as one combined GPX and open immediately in the 2D/3D GPX Editor to fine-tune">✏ Save &amp; Open in Editor</button>
+                  </div>
                 </div>
               </div>
-              <div class="trip-area-filters">
-                <input type="search" id="trip-area-search" aria-label="Filter area trails by name" placeholder="Filter area trails..." />
-                <label class="checkbox-inline small">
-                  <input type="checkbox" id="trip-area-hide-added" /> Hide in plan
-                </label>
-              </div>
-              <div id="trip-area-list" class="trip-area-list"></div>
+
+              <section id="trip-area-panel" class="trip-area-panel hidden" aria-label="Trails in captured area">
+                <div class="trip-area-header">
+                  <div>
+                    <strong>🧭 Area Trails <span class="muted" id="trip-area-count">(0)</span></strong>
+                    <div class="muted small" id="trip-area-subtitle">Trails discovered in region</div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+                    <button class="btn btn-sm" id="btn-trip-area-scan" type="button" title="Scan live public trail sources (OSM, USFS, NPS) plus your library for the current map view">↻ Scan View</button>
+                    <label class="checkbox-inline small" title="Preview unselected area trails on the trip map">
+                      <input type="checkbox" id="trip-area-show-ghosts" checked /> Map preview
+                    </label>
+                    <button class="btn btn-sm btn-ghost" id="btn-trip-area-close" type="button" aria-label="Hide area trails panel" title="Hide area trails panel">✕</button>
+                  </div>
+                </div>
+                <div class="trip-area-filters">
+                  <input type="search" id="trip-area-search" aria-label="Filter area trails by name" placeholder="Filter area trails..." />
+                  <label class="checkbox-inline small">
+                    <input type="checkbox" id="trip-area-hide-added" /> Hide in plan
+                  </label>
+                </div>
+                <div id="trip-area-list" class="trip-area-list"></div>
+              </section>
             </aside>
           </div>
-
-          <!-- 3D CONNECTOR RULES & SUPER-SET GPX BAR -->
-          <div id="trip-connector-panel" class="card trip-connector-panel hidden">
-            <div class="trip-connector-top">
-              <div>
-                <strong>🔗 Connect Trails &amp; Build Complete Plan GPX</strong>
-                <div class="muted small" id="trip-connector-summary">Order 2 or more trails below, then generate 3D terrain + OSM path connectors between each trail's end and the next trail's start.</div>
-              </div>
-              <div class="trip-connector-btns">
-                <button class="btn btn-primary btn-sm" id="btn-trip-generate-connectors" type="button" disabled>🔗 Find Connecting Paths</button>
-                <button class="btn btn-sm btn-ghost hidden" id="btn-trip-clear-connectors" type="button">Clear Connectors</button>
-              </div>
-            </div>
-
-            <div class="trip-rules-grid">
-              <label class="field">
-                <span>Activity Profile</span>
-                <select id="trip-rule-activity" aria-label="Connector activity profile">
-                  <option value="hiking">Hiking</option>
-                  <option value="bike">Bike / MTB</option>
-                  <option value="horse">Horseback</option>
-                  <option value="ohv">4WD / OHV</option>
-                  <option value="ski">Ski / Snow</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>Max Grade (%)</span>
-                <input type="number" id="trip-rule-grade" min="5" max="60" step="1" value="35" aria-label="Max connector grade percent" />
-              </label>
-              <label class="field">
-                <span>Max Climb / Leg (ft, opt)</span>
-                <input type="number" id="trip-rule-max-gain-ft" min="50" max="30000" step="100" placeholder="No cap" aria-label="Optional max elevation gain per connector in feet" />
-              </label>
-              <label class="field">
-                <span>Max Altitude (ft, opt)</span>
-                <input type="number" id="trip-rule-max-alt-ft" min="0" max="29000" step="250" placeholder="No ceiling" aria-label="Optional max absolute altitude ceiling in feet" />
-              </label>
-              <label class="field">
-                <span>River Crossings</span>
-                <select id="trip-rule-water" aria-label="Connector water crossing rule">
-                  <option value="bridges_only">Bridges Only</option>
-                  <option value="allow_fords">Allow Shallow Fords</option>
-                </select>
-              </label>
-              <div class="trip-rules-checks">
-                <label class="checkbox-inline small" title="Freeways & active railways are always blocked at-grade unless an overpass/underpass exists">
-                  <input type="checkbox" id="trip-rule-avoid-hwys" checked /> Avoid major highways
-                </label>
-                <label class="checkbox-inline small" title="Allow 3D DEM off-trail contour routing where no mapped path or road exists">
-                  <input type="checkbox" id="trip-rule-offtrail" checked /> Allow off-trail terrain
-                </label>
-              </div>
-            </div>
-
-            <div class="trip-superset-bar">
-              <div class="trip-combined-totals small" id="trip-combined-totals"></div>
-              <div class="trip-superset-controls">
-                <input type="text" id="trip-superset-name" maxlength="120" aria-label="Combined plan GPX name" placeholder="Combined GPX name..." />
-                <button class="btn btn-sm" id="btn-trip-save-gpx" type="button" title="Save all ordered trails + generated connectors + boundary markers as one GPX in My Trails">💾 Save Single GPX</button>
-                <button class="btn btn-sm btn-primary" id="btn-trip-save-open-editor" type="button" title="Save as one combined GPX and open immediately in the 2D/3D GPX Editor to fine-tune">✏ Save &amp; Open in Editor</button>
-              </div>
-            </div>
-          </div>
-
-          <div id="trip-trails-list" class="trip-trails-list"></div>
         </div>
       </div>
     </section>
@@ -1605,6 +1624,9 @@
     <button type="button" class="ctx-item" data-act="copy-coords">📍 Copy Coordinates</button>
     <button type="button" class="ctx-item" data-act="drive-here">🚗 Driving Directions</button>
   </div>
+
+  <!-- TRIP PLANNING MAP RIGHT-CLICK CONTEXT MENU -->
+  <div id="trip-map-context-menu" class="map-context-menu hidden" role="menu" aria-label="Trip planning map actions"></div>
 
   <!-- STRAVA IMPORT MODAL -->
   <div id="strava-sync-modal" class="modal-backdrop hidden">

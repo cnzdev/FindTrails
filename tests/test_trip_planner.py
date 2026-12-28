@@ -195,6 +195,29 @@ def test_loop_cut_reversal_connectors_and_superset_gpx_editor_roundtrip(
         json={"trim_start_idx": 0, "trim_end_idx": 2},
     )
     assert cut_resp.status_code == 200
+    m1_from_patch = cut_resp.json()["trip"]["trails"][0]
+    assert m1_from_patch["is_trimmed"] is True
+    assert m1_from_patch.get("geojson") is not None
+    assert abs(m1_from_patch["effective_end_lon"] - (-111.770)) < 1e-4
+
+    # Reversing via PATCH immediately returns swapped effective start/end + geojson
+    rev_resp = client.patch(
+        f"/api/trips/{trip_id}/trails/{t1['id']}",
+        headers=AUTH,
+        json={"reversed": True},
+    )
+    assert rev_resp.status_code == 200
+    m1_rev = rev_resp.json()["trip"]["trails"][0]
+    assert m1_rev["reversed"] is True
+    assert abs(m1_rev["effective_start_lon"] - (-111.770)) < 1e-4
+    assert abs(m1_rev["effective_end_lon"] - (-111.800)) < 1e-4
+    # Restore non-reversed so the downstream reversal-proposal test sees original orientation
+    client.patch(
+        f"/api/trips/{trip_id}/trails/{t1['id']}",
+        headers=AUTH,
+        json={"reversed": False},
+    )
+
     m1_after_cut = client.get(f"/api/trips/{trip_id}", headers=AUTH).json()["trip"]["trails"][0]
     assert m1_after_cut["is_trimmed"] is True
     assert abs(m1_after_cut["effective_end_lon"] - (-111.770)) < 1e-4
@@ -312,16 +335,27 @@ def test_frontend_wiring_and_standalone_pyinstaller_safety() -> None:
     assert 'data-act="plan-here"' in html
     assert 'data-act="plan-existing"' in html
     assert 'id="trip-area-panel"' in html
+    assert 'id="trip-workspace-resizer"' in html
+    assert 'id="trip-right-pane"' in html
+    assert 'id="trip-selected-section"' in html
+    assert 'id="trip-map-context-menu"' in html
+    assert 'id="btn-trip-terrain"' in html
+    assert 'id="btn-trip-box-zoom"' in html
     assert 'id="trip-cut-banner"' in html
     assert 'id="trip-reversal-banner"' in html
     assert 'id="trip-connector-panel"' in html
     assert 'id="set-max-connector-mi"' in html
     assert "editor-legend-connector" in html and ".editor-legend-connector" in css
+    assert ".trip-workspace-resizer" in css and ".trip-right-pane" in css
     assert 'id: "ed-lines-connector"' in js
+    assert 'id: "trip-lines-selected"' in js
+    assert 'data-trip-action="edit-trail"' in js
     assert "function startPlanFromMapSpot(" in js
     assert "function startTripTrailCut(" in js
     assert "function requestGenerateTripConnectors(" in js
     assert "function saveTripCombinedGpx(" in js
+    assert "function _initTripWorkspaceResizer(" in js
+    assert "function _buildCutGeometry(" in js
 
     # Standalone Windows (.spec) and macOS (_macos.spec) exclude PIL/matplotlib/tkinter
     # and ship zero C-based GIS libraries: verify connector.py imports none of them.
@@ -338,4 +372,263 @@ def test_frontend_wiring_and_standalone_pyinstaller_safety() -> None:
 
     forbidden = {"PIL", "Pillow", "matplotlib", "tkinter", "rasterio", "osgeo", "gdal", "shapely", "pyproj"}
     assert imported_roots.isdisjoint(forbidden), f"Forbidden dependency imported: {imported_roots & forbidden}"
+
+
+def test_multilinestring_slice_and_reverse_preserves_segment_breaks() -> None:
+    from app.trips import _apply_member_slice_and_direction, _flatten_geojson_with_breaks
+
+    raw_multi = {
+        "type": "MultiLineString",
+        "coordinates": [
+            [[-111.950, 33.510], [-111.960, 33.515], [-111.970, 33.520]],
+            [[-112.020, 33.540], [-112.025, 33.545], [-112.030, 33.550]],
+        ],
+    }
+    flat, breaks = _flatten_geojson_with_breaks(raw_multi)
+    assert len(flat) == 6
+    assert breaks == [3]
+
+    # Reversing a MultiLineString keeps it a MultiLineString (no straight jump line!)
+    item_rev = {"distance_km": 4.0, "elevation_gain_m": 200.0, "reversed": True}
+    _apply_member_slice_and_direction(item_rev, raw_multi, include_geojson=True)
+    assert item_rev["geojson"]["type"] == "MultiLineString"
+    assert len(item_rev["geojson"]["coordinates"]) == 2
+    assert item_rev["geojson"]["coordinates"][0][0] == [-112.030, 33.550]
+    assert item_rev["geojson"]["coordinates"][1][-1] == [-111.950, 33.510]
+
+    # Slicing across the gap (indices 1..4) still preserves the 2 separate segments
+    item_cut = {
+        "distance_km": 4.0,
+        "elevation_gain_m": 200.0,
+        "reversed": False,
+        "trim_start_idx": 1,
+        "trim_end_idx": 4,
+    }
+    _apply_member_slice_and_direction(item_cut, raw_multi, include_geojson=True)
+    assert item_cut["geojson"]["type"] == "MultiLineString"
+    assert len(item_cut["geojson"]["coordinates"]) == 2
+    assert len(item_cut["geojson"]["coordinates"][0]) == 2
+    assert len(item_cut["geojson"]["coordinates"][1]) == 2
+    # Distance must NOT include the ~5.5 km air gap between disconnected segments
+    assert item_cut["distance_km"] < 3.0
+
+
+def test_scan_area_candidates_fetches_non_library_public_trails(
+    planner_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _tmp, _settings = planner_env
+    client = TestClient(app, base_url="http://127.0.0.1")
+    trip_id = client.post("/api/trips", headers=AUTH, json={"name": "Live Scan Plan"}).json()["trip"]["id"]
+
+    scanned_keys: list[str] = []
+
+    async def _fake_explore_bbox(south, north, west, east, refresh=False, tile_key=None, zoom=None):
+        scanned_keys.append(str(tile_key))
+        database.upsert_discovered_trails(
+            [
+                {
+                    "cache_key": "osm_park::way/777123",
+                    "source": "osm_park",
+                    "source_id": "way/777123",
+                    "source_label": "OSM Trail",
+                    "name": "Echo Ridge Connector Trail",
+                    "country": "United States",
+                    "state": "Arizona",
+                    "region": "Phoenix",
+                    "distance_km": 3.4,
+                    "route_type": "One-Way",
+                    "difficulty": "",
+                    "surface": "dirt",
+                    "activities": json.dumps(["Hiking"]),
+                    "description": "",
+                    "url": "",
+                    "min_lat": 33.510,
+                    "max_lat": 33.530,
+                    "min_lon": -112.010,
+                    "max_lon": -111.980,
+                    "start_lat": 33.510,
+                    "start_lon": -111.980,
+                    "geojson": json.dumps(
+                        {
+                            "type": "LineString",
+                            "coordinates": [[-111.980, 33.510], [-112.010, 33.530]],
+                        }
+                    ),
+                }
+            ]
+        )
+        return {"count": 1, "from_cache": False, "newly_cached": 1}
+
+    monkeypatch.setattr("app.explore.explore_bbox", _fake_explore_bbox)
+
+    resp = client.post(
+        f"/api/trips/{trip_id}/area-candidates/scan",
+        headers=AUTH,
+        json={"area_bbox": {"south": 33.50, "north": 33.54, "west": -112.03, "east": -111.96}},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["scanned_tiles"] >= 1
+    assert len(scanned_keys) >= 1
+    assert body["newly_discovered"] >= 1
+    names = {c["name"]: c for c in body["candidates"]}
+    assert "Echo Ridge Connector Trail" in names
+    assert names["Echo Ridge Connector Trail"]["in_library"] is False
+
+
+def test_cut_out_and_back_updates_route_type_and_exact_elevation_stats(planner_env) -> None:
+    _tmp, settings = planner_env
+    # Out & Back summit hike: 0 -> 5 climbs +400m from 1000m to 1400m; 5 -> 10 descends -400m back to 1000m
+    up = [(33.500 + i * 0.002, -112.020, 1000.0 + i * 80.0) for i in range(6)]
+    down = list(reversed(up[:-1]))
+    oob_pts = up + down
+    res = organizer.ingest_gpx_bytes(
+        _make_gpx("Summit Out and Back", oob_pts),
+        "Summit Out and Back.gpx",
+        "file",
+        None,
+        None,
+        "Summit Out and Back",
+        False,
+        settings,
+    )
+    t = res.trail
+    assert t is not None
+    with database.get_db() as conn:
+        conn.execute("UPDATE trails SET route_type = 'Out & Back' WHERE id = ?", (t["id"],))
+
+    client = TestClient(app, base_url="http://127.0.0.1")
+    trip_id = client.post("/api/trips", headers=AUTH, json={"name": "OOB Cut Test"}).json()["trip"]["id"]
+    client.post(f"/api/trips/{trip_id}/trails", headers=AUTH, json={"trail_ids": [t["id"]]})
+
+    # Keep Part 1 (Trailhead -> Summit): should become One-Way, ~half distance, FULL +400m climb, ~0m loss
+    p1 = client.patch(
+        f"/api/trips/{trip_id}/trails/{t['id']}",
+        headers=AUTH,
+        json={"trim_start_idx": 0, "trim_end_idx": 5},
+    ).json()["trip"]["trails"][0]
+    assert p1["route_type"] == "One-Way"
+    assert abs(p1["distance_km"] - p1["full_distance_km"] * 0.5) < 0.05
+    assert p1["elevation_gain_m"] > 350.0
+    assert p1["elevation_loss_m"] < 20.0
+
+    # Keep Part 2 (Summit -> Trailhead, downhill): One-Way, ~0m climb, FULL ~400m loss
+    p2 = client.patch(
+        f"/api/trips/{trip_id}/trails/{t['id']}",
+        headers=AUTH,
+        json={"trim_start_idx": 5, "trim_end_idx": 10},
+    ).json()["trip"]["trails"][0]
+    assert p2["route_type"] == "One-Way"
+    assert p2["elevation_gain_m"] < 20.0
+    assert p2["elevation_loss_m"] > 350.0
+
+    # Reverse Part 2 (now going uphill Trailhead -> Summit): gain & loss swap!
+    p2_rev = client.patch(
+        f"/api/trips/{trip_id}/trails/{t['id']}",
+        headers=AUTH,
+        json={"reversed": True},
+    ).json()["trip"]["trails"][0]
+    assert p2_rev["elevation_gain_m"] > 350.0
+    assert p2_rev["elevation_loss_m"] < 20.0
+
+    # Replace trail slot in-place (GPX Editor edit -> swap -> Undo back to original)
+    edited_res = organizer.ingest_gpx_bytes(
+        _make_gpx("Summit Out and Back (Edited)", up),
+        "Summit Out and Back (Edited).gpx",
+        "edited",
+        None,
+        None,
+        "Summit Out and Back (Edited)",
+        True,
+        settings,
+    )
+    edited_id = edited_res.trail["id"]
+    rep = client.post(
+        f"/api/trips/{trip_id}/trails/{t['id']}/replace",
+        headers=AUTH,
+        json={"new_trail_id": edited_id},
+    )
+    assert rep.status_code == 200
+    assert rep.json()["trip"]["trails"][0]["id"] == edited_id
+
+    # Step back via replace (Undo GPX Edit) restores original trail + prior cut/reverse state
+    undo_rep = client.post(
+        f"/api/trips/{trip_id}/trails/{edited_id}/replace",
+        headers=AUTH,
+        json={"new_trail_id": t["id"], "reversed": True, "trim_start_idx": 5, "trim_end_idx": 10},
+    )
+    assert undo_rep.status_code == 200
+    restored = undo_rep.json()["trip"]["trails"][0]
+    assert restored["id"] == t["id"]
+    assert restored["reversed"] is True
+    assert restored["is_trimmed"] is True
+
+
+def test_connector_reverse_promote_to_custom_gpx_and_delete(
+    planner_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _tmp, settings = planner_env
+    t1 = organizer.ingest_gpx_bytes(
+        _make_gpx("West Trail", [(33.500, -112.000, 1000.0), (33.500, -111.990, 1050.0)]),
+        "West Trail.gpx", "file", None, None, "West Trail", False, settings,
+    ).trail
+    t2 = organizer.ingest_gpx_bytes(
+        _make_gpx("Mid Trail", [(33.500, -111.970, 1100.0), (33.500, -111.960, 1120.0)]),
+        "Mid Trail.gpx", "file", None, None, "Mid Trail", False, settings,
+    ).trail
+    t3 = organizer.ingest_gpx_bytes(
+        _make_gpx("East Trail", [(33.500, -111.940, 1150.0), (33.500, -111.930, 1200.0)]),
+        "East Trail.gpx", "file", None, None, "East Trail", False, settings,
+    ).trail
+    assert t1 and t2 and t3
+
+    client = TestClient(app, base_url="http://127.0.0.1")
+    trip_id = client.post("/api/trips", headers=AUTH, json={"name": "Connector Actions"}).json()["trip"]["id"]
+    client.post(f"/api/trips/{trip_id}/trails", headers=AUTH, json={"trail_ids": [t1["id"], t2["id"], t3["id"]]})
+
+    async def _fake_compute(start, end, rules):
+        return ConnectorResult(
+            status="ok",
+            coordinates=[
+                [start[1], start[0], 1050.0],
+                [0.5 * (start[1] + end[1]), 0.5 * (start[0] + end[0]), 1080.0],
+                [end[1], end[0], 1100.0],
+            ],
+            distance_km=1.8,
+            elevation_gain_m=50.0,
+            elevation_loss_m=10.0,
+            max_grade_pct=6.0,
+            on_network_pct=100.0,
+            summary="1.12 mi • follows mapped paths • ↗ 164 ft • max 6% grade",
+        )
+
+    monkeypatch.setattr("app.trips.compute_connector", _fake_compute)
+    gen = client.post(f"/api/trips/{trip_id}/connectors/generate", headers=AUTH, json={})
+    assert gen.status_code == 200
+    assert len(gen.json()["trip"]["connectors"]) == 2
+
+    # 1. Reverse Connector 0 (1->2)
+    rev = client.post(f"/api/trips/{trip_id}/connectors/0/reverse", headers=AUTH)
+    assert rev.status_code == 200
+    c0 = rev.json()["trip"]["connectors"][0]
+    assert c0["elevation_gain_m"] == 10.0
+    assert c0["elevation_loss_m"] == 50.0
+    assert abs(c0["geojson"]["coordinates"][0][0] - (-111.970)) < 1e-4
+
+    # 2. Promote Connector 0 to a real custom GPX inserted between West Trail and Mid Trail
+    prom = client.post(f"/api/trips/{trip_id}/connectors/0/promote", headers=AUTH, json={})
+    assert prom.status_code == 200
+    pbody = prom.json()
+    new_trail = pbody["trail"]
+    assert new_trail["source"] == "connector"
+    assert Path(database.get_trail_by_id(new_trail["id"], include_geojson=False)["file_path"]).is_file()
+    ptrip = pbody["trip"]
+    assert [m["id"] for m in ptrip["trails"]] == [t1["id"], new_trail["id"], t2["id"], t3["id"]]
+    # Leg 0 removed; original Leg 1 (Mid->East) shifted cleanly to Leg 2!
+    assert [c["leg_index"] for c in ptrip["connectors"]] == [2]
+
+    # 3. Delete remaining Connector leg 2 individually
+    del_resp = client.delete(f"/api/trips/{trip_id}/connectors/2", headers=AUTH)
+    assert del_resp.status_code == 200
+    assert del_resp.json()["trip"]["connectors"] == []
 

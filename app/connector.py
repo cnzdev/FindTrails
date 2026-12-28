@@ -644,13 +644,19 @@ def _way_legal_and_cost(tags: dict[str, Any], rules: ConnectorRules) -> tuple[bo
             return True, 1.8  # hike-a-bike allowed only when needed
         return True, 0.24
 
-    if hw in ("path", "footway", "track", "bridleway", "cycleway", "pedestrian"):
+    if hw in ("path", "track", "bridleway"):
+        return True, 0.14
+
+    if hw in ("footway", "cycleway", "pedestrian"):
         if act == "bike" and hw == "footway" and not explicit_allow:
             return True, 0.55
-        return True, 0.18
+        return True, 0.20
 
-    if hw in ("service", "unclassified", "residential", "living_street", "tertiary", "tertiary_link"):
-        return True, 0.30
+    if hw in ("unclassified", "residential", "living_street", "tertiary", "tertiary_link"):
+        return True, 0.26
+
+    if hw == "service":
+        return True, 0.36
 
     if hw in ("primary", "secondary", "primary_link", "secondary_link"):
         if rules.avoid_highways:
@@ -677,7 +683,7 @@ def _rasterize_vectors(
     cached_polylines: list[list[tuple[float, float]]] | None,
 ) -> None:
     nodes: dict[int, tuple[float, float]] = {}
-    ways: list[tuple[dict[str, Any], list[tuple[float, float]]]] = []
+    ways: list[tuple[dict[str, Any], list[tuple[float, float]], list[int]]] = []
     point_nodes: list[tuple[dict[str, Any], float, float]] = []
 
     for el in osm_elements or []:
@@ -695,12 +701,13 @@ def _rasterize_vectors(
         tags = el.get("tags") or {}
         if not tags:
             continue
-        pts = [nodes[nid] for nid in (el.get("nodes") or []) if nid in nodes]
+        raw_nids = [int(nid) for nid in (el.get("nodes") or []) if int(nid) in nodes]
+        pts = [nodes[nid] for nid in raw_nids]
         if len(pts) >= 2:
-            ways.append((tags, pts))
+            ways.append((tags, pts, raw_nids))
 
     # Pass 1: Area polygons (lakes/reservoirs, private parcels, rough vegetation)
-    for tags, pts in ways:
+    for tags, pts, _nids in ways:
         is_closed = len(pts) >= 4 and pts[0] == pts[-1]
         if not is_closed:
             continue
@@ -721,7 +728,8 @@ def _rasterize_vectors(
             _fill_polygon(grid, pts, _roughen)
 
     # Pass 2: Leak-proof 4-connected linear barriers (freeways, railways, rivers, cliffs, walls)
-    for tags, pts in ways:
+    major_road_node_ids: set[int] = set()
+    for tags, pts, nids in ways:
         hw = str(tags.get("highway") or "").lower()
         rw = str(tags.get("railway") or "").lower()
         ww = str(tags.get("waterway") or "").lower()
@@ -741,13 +749,19 @@ def _rasterize_vectors(
                 bcode = BARRIER_FREEWAY
         elif hw in ("primary", "secondary", "primary_link", "secondary_link") and rules.avoid_highways:
             bcode = BARRIER_MAJOR_ROAD
+            major_road_node_ids.update(nids)
         elif ww in ("river", "canal"):
             if str(tags.get("tunnel") or "").lower() in ("", "no", "false"):
                 bcode = BARRIER_WATERWAY
         elif ww == "stream":
             if str(tags.get("tunnel") or "").lower() in ("", "no", "false"):
-                intermittent = str(tags.get("intermittent") or "").lower() == "yes"
-                if rules.water_crossing == "bridges_only" or not intermittent:
+                # Dry intermittent/seasonal desert washes are crossable at-grade on foot/trails;
+                # only perennial streams act as waterway barriers under bridges_only.
+                intermittent = (
+                    str(tags.get("intermittent") or "").lower() == "yes"
+                    or str(tags.get("seasonal") or "").lower() == "yes"
+                )
+                if not intermittent:
                     bcode = BARRIER_WATERWAY
         elif nat == "cliff" or bar in ("wall", "fence", "city_wall", "retaining_wall"):
             bcode = BARRIER_CLIFF_WALL
@@ -759,7 +773,12 @@ def _rasterize_vectors(
         if bcode != BARRIER_NONE:
             _burn_polyline(grid, pts, four_connected=True, fn=lambda idx, bc=bcode: _set_barrier(grid, idx, bc))
 
-    # Pass 3: Cached library/Explore trails + at-grade activity-legal OSM ways (do NOT overwrite barriers)
+    # Pass 3: Cached library/Explore trails + at-grade activity-legal OSM ways.
+    # Public legal ways carve through adjacent neighborhood walls/private-parcel
+    # grid bleed (on a ~25m cell a backyard wall beside a public sidewalk or trail
+    # must not erase the public way), while still NEVER carving hard physical
+    # barriers (freeways, rivers/canals, lakes) without a bridge/tunnel/ford.
+    soft_public_carve = (BARRIER_PRIVATE, BARRIER_CLIFF_WALL)
     if rules.activity != "ohv":
         for poly in cached_polylines or []:
             if len(poly) >= 2:
@@ -767,13 +786,14 @@ def _rasterize_vectors(
                     grid,
                     poly,
                     four_connected=False,
-                    fn=lambda idx: _mark_network(grid, idx, 0.18, carve_barriers=()),
+                    fn=lambda idx: _mark_network(grid, idx, 0.14, carve_barriers=soft_public_carve),
                 )
 
     grade_separated_ways: list[tuple[list[tuple[float, float]], float]] = []
     ford_ways: list[list[tuple[float, float]]] = []
+    major_road_intersections: list[tuple[float, float]] = []
 
-    for tags, pts in ways:
+    for tags, pts, nids in ways:
         legal, mult = _way_legal_and_cost(tags, rules)
         if not legal:
             continue
@@ -783,20 +803,32 @@ def _rasterize_vectors(
         elif is_ford and rules.water_crossing == "allow_fords":
             ford_ways.append(pts)
         else:
-            carve = (BARRIER_MAJOR_ROAD,) if str(tags.get("footway") or "").lower() == "crossing" else ()
+            carve = (
+                (BARRIER_MAJOR_ROAD, BARRIER_PRIVATE, BARRIER_CLIFF_WALL)
+                if str(tags.get("footway") or "").lower() == "crossing"
+                else soft_public_carve
+            )
             _burn_polyline(
                 grid,
                 pts,
                 four_connected=True,
                 fn=lambda idx, m=mult, cv=carve: _mark_network(grid, idx, m, carve_barriers=cv),
             )
+            # Record true OSM street/sidewalk/trail intersections with major roads so
+            # users can legally cross at intersections without walking along the highway.
+            if major_road_node_ids:
+                for nid in nids:
+                    if nid in major_road_node_ids:
+                        major_road_intersections.append(nodes[nid])
 
-    # Pass 4: Overpasses, tunnels/underpasses, bridges, fords, gates, and crosswalks carve open barriers!
+    # Pass 4: Overpasses, tunnels/underpasses, bridges, fords, gates, crosswalks & street intersections!
     carvable_bridge = (
         BARRIER_FREEWAY,
         BARRIER_MAJOR_ROAD,
         BARRIER_WATERWAY,
         BARRIER_WATER_BODY,
+        BARRIER_PRIVATE,
+        BARRIER_CLIFF_WALL,
     )
     for pts, mult in grade_separated_ways:
         _burn_polyline(
@@ -807,6 +839,13 @@ def _rasterize_vectors(
                 grid, idx, min(m, 0.22), carve_barriers=carvable_bridge, clear_neighbors=True
             ),
         )
+
+    for lat, lon in major_road_intersections:
+        r, c = grid.latlon_to_rc_unclamped(lat, lon)
+        if grid.in_bounds(r, c):
+            _mark_network(
+                grid, r * grid.cols + c, 0.45, carve_barriers=(BARRIER_MAJOR_ROAD,), clear_neighbors=True
+            )
 
     if rules.water_crossing == "allow_fords":
         for pts in ford_ways:
@@ -950,7 +989,7 @@ def _astar_solve(
     dx_m = grid.dx_m
     dy_m = grid.dy_m
     diag_m = grid.diag_m
-    min_h_mult = 0.175
+    min_h_mult = 0.135
 
     def _heuristic(r: int, c: int) -> float:
         return min_h_mult * math.hypot((r - er) * dy_m, (c - ec) * dx_m)
@@ -1380,7 +1419,7 @@ async def _load_terrarium_mosaic(
     unique_coords = sorted(set(coords_to_fetch))
 
     async def _one(tx: int, ty: int) -> tuple[tuple[int, int], tuple[int, int, array] | None]:
-        status, body, _ct, _st = await tile_cache.get_tile(
+        status, body, *_rest = await tile_cache.get_tile(
             "terrarium",
             z,
             tx,

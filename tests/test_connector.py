@@ -193,3 +193,63 @@ def test_suggest_trail_reversals_finds_flipped_middle_trail() -> None:
     assert proposals[0]["proposed_reversed"] is True
     assert proposals[0]["after_gap_km"] < 0.3
     assert proposals[0]["saved_km"] > 8.0
+
+
+def test_load_terrarium_mosaic_unpacks_tile_cache_six_tuple(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    from app.connector import _load_terrarium_mosaic
+    import app.tile_cache as tile_cache_mod
+
+    png = encode_terrarium_png(256, 256, [1234.5] * (256 * 256), filter_type=0)
+
+    async def _fake_get_tile(source_name, z, x, y, *, enabled, cap_bytes):
+        return 200, png, "image/png", "hit", 86400, '"abc123"'
+
+    monkeypatch.setattr(tile_cache_mod.tile_cache, "get_tile", _fake_get_tile)
+    mosaic = asyncio.run(_load_terrarium_mosaic(33.50, 33.52, -112.02, -111.98, 25.0))
+    assert mosaic is not None
+    ele = mosaic.sample(33.51, -112.00)
+    assert ele is not None and abs(ele - 1234.5) < 0.05
+
+
+def test_intermittent_desert_wash_and_adjacent_wall_do_not_sever_public_trail() -> None:
+    start = (33.520, -112.000)
+    end = (33.520, -111.985)
+    osm = [
+        # Public dirt trail running West -> East
+        {"type": "node", "id": 1, "lat": 33.520, "lon": -112.000},
+        {"type": "node", "id": 2, "lat": 33.520, "lon": -111.992},
+        {"type": "node", "id": 3, "lat": 33.520, "lon": -111.985},
+        {"type": "way", "id": 10, "nodes": [1, 2, 3], "tags": {"highway": "path", "foot": "yes"}},
+        # Dry intermittent desert wash crossing the trail at grade (no bridge tag)
+        {"type": "node", "id": 4, "lat": 33.515, "lon": -111.994},
+        {"type": "node", "id": 5, "lat": 33.525, "lon": -111.994},
+        {"type": "way", "id": 11, "nodes": [4, 5], "tags": {"waterway": "stream", "intermittent": "yes"}},
+        # Neighborhood wall 8 m south of the public trail (shares the same ~20m grid cell)
+        {"type": "node", "id": 6, "lat": 33.51993, "lon": -111.997},
+        {"type": "node", "id": 7, "lat": 33.51993, "lon": -111.988},
+        {"type": "way", "id": 12, "nodes": [6, 7], "tags": {"barrier": "wall"}},
+    ]
+    rules = ConnectorRules(activity="hiking", water_crossing="bridges_only", allow_offtrail=False)
+    res = solve_connector_on_data(start, end, rules, osm_elements=osm)
+    assert res.status == "ok"
+    assert res.on_network_pct >= 90.0
+
+
+def test_avoid_highways_allows_crossing_at_real_street_intersection() -> None:
+    start = (33.520, -112.000)
+    end = (33.520, -111.985)
+    # North-South secondary arterial at lon=-111.992, intersected at node 2 by an East-West residential street
+    osm = [
+        {"type": "node", "id": 1, "lat": 33.520, "lon": -112.000},
+        {"type": "node", "id": 2, "lat": 33.520, "lon": -111.992},
+        {"type": "node", "id": 3, "lat": 33.520, "lon": -111.985},
+        {"type": "node", "id": 4, "lat": 33.510, "lon": -111.992},
+        {"type": "node", "id": 5, "lat": 33.530, "lon": -111.992},
+        {"type": "way", "id": 20, "nodes": [4, 2, 5], "tags": {"highway": "secondary"}},
+        {"type": "way", "id": 21, "nodes": [1, 2, 3], "tags": {"highway": "residential"}},
+    ]
+    rules = ConnectorRules(activity="hiking", avoid_highways=True, allow_offtrail=False)
+    res = solve_connector_on_data(start, end, rules, osm_elements=osm)
+    assert res.status == "ok"
+    assert res.on_network_pct >= 90.0

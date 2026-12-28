@@ -3284,6 +3284,22 @@ async def api_save_ui_state(request: Request) -> dict[str, Any]:
                 except OSError:
                     pass
                 raise
+            # Also write a pretty-printed snapshot of the active Planner view for easy inspection
+            planner_snap = data.get("planner")
+            if isinstance(planner_snap, dict) and planner_snap.get("tripId") is not None:
+                planner_file = DATA_DIR / "planner_last_view.json"
+                p_payload = json.dumps(planner_snap, indent=2).encode("utf-8")
+                pfd, ptmp = tempfile.mkstemp(dir=str(DATA_DIR), prefix="planner_last.", suffix=".tmp")
+                try:
+                    with os.fdopen(pfd, "wb") as pfh:
+                        pfh.write(p_payload)
+                    os.replace(ptmp, planner_file)
+                except BaseException:
+                    try:
+                        os.unlink(ptmp)
+                    except OSError:
+                        pass
+                    raise
         return {"ok": True}
     except HTTPException:
         raise
@@ -3315,6 +3331,11 @@ class TripAreaTrailsRequest(BaseModel):
     cache_keys: list[str] = Field(default_factory=list, max_length=500)
 
 
+class TripAreaScanRequest(BaseModel):
+    area_bbox: dict[str, Any] | None = None
+    refresh: bool = False
+
+
 class TripTrailUpdateRequest(BaseModel):
     day_date: str | None = None
     day_label: str | None = None
@@ -3325,12 +3346,23 @@ class TripTrailUpdateRequest(BaseModel):
     reset_trim: bool | None = None
 
 
+class TripTrailReplaceRequest(BaseModel):
+    new_trail_id: int
+    reversed: bool = False
+    trim_start_idx: int | None = None
+    trim_end_idx: int | None = None
+
+
 class TripReversalsApplyRequest(BaseModel):
     reversals: dict[int, bool] = Field(default_factory=dict)
 
 
 class TripConnectorGenerateRequest(BaseModel):
     rules: dict[str, Any] | None = None
+
+
+class TripConnectorPromoteRequest(BaseModel):
+    new_name: str = ""
 
 
 class TripSaveCombinedRequest(BaseModel):
@@ -3358,12 +3390,9 @@ def _trip_or_404(trip_id: int, include_geojson: bool = False) -> dict[str, Any]:
 
 
 def _format_trip_response(trip: dict[str, Any]) -> dict[str, Any]:
-    from app.geometry import simplify_geojson, tolerance_for_zoom
-
-    tolerance = tolerance_for_zoom(11)
+    """Strip internal file paths while keeping full trail geometry so winding
+    switchbacks and cut/connector alignments never collapse into straight lines."""
     for member in trip.get("trails") or []:
-        if member.get("geojson"):
-            member["geojson"] = simplify_geojson(member["geojson"], tolerance)
         member.pop("file_path", None)
     return trip
 
@@ -3474,7 +3503,29 @@ def api_update_trip_trail(
         raise HTTPException(status_code=400, detail=str(exc))
     if not trip:
         raise HTTPException(status_code=404, detail="Trail is not in this trip")
-    return {"trip": trip}
+    return {"trip": _format_trip_response(trip)}
+
+
+@app.post("/api/trips/{trip_id}/trails/{trail_id}/replace")
+def api_replace_trip_trail(
+    trip_id: int, trail_id: int, req: TripTrailReplaceRequest
+) -> dict[str, Any]:
+    from app.trips import replace_trip_trail
+
+    try:
+        trip = replace_trip_trail(
+            trip_id,
+            trail_id,
+            req.new_trail_id,
+            reversed_flag=req.reversed,
+            trim_start_idx=req.trim_start_idx,
+            trim_end_idx=req.trim_end_idx,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not trip:
+        raise HTTPException(status_code=404, detail="Trail is not in this trip")
+    return {"trip": _format_trip_response(trip)}
 
 
 @app.post("/api/trips/{trip_id}/reorder")
@@ -3492,6 +3543,23 @@ def api_trip_area_candidates(trip_id: int) -> dict[str, Any]:
     from app.trips import get_trip_area_candidates
 
     data = get_trip_area_candidates(trip_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return data
+
+
+@app.post("/api/trips/{trip_id}/area-candidates/scan")
+async def api_scan_trip_area_candidates(
+    trip_id: int, req: TripAreaScanRequest
+) -> dict[str, Any]:
+    from app.trips import scan_trip_area_candidates
+
+    try:
+        data = await scan_trip_area_candidates(
+            trip_id, area_bbox=req.area_bbox, refresh=req.refresh
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     if data is None:
         raise HTTPException(status_code=404, detail="Trip not found")
     return data
@@ -3572,6 +3640,49 @@ def api_clear_trip_connectors(trip_id: int) -> dict[str, Any]:
     if not trip:
         raise HTTPException(status_code=404, detail="Trip not found")
     return {"trip": _format_trip_response(trip)}
+
+
+@app.delete("/api/trips/{trip_id}/connectors/{leg_index}")
+def api_delete_trip_connector(trip_id: int, leg_index: int) -> dict[str, Any]:
+    from app.trips import delete_trip_connector
+
+    try:
+        trip = delete_trip_connector(trip_id, leg_index)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return {"trip": _format_trip_response(trip)}
+
+
+@app.post("/api/trips/{trip_id}/connectors/{leg_index}/reverse")
+def api_reverse_trip_connector(trip_id: int, leg_index: int) -> dict[str, Any]:
+    from app.trips import reverse_trip_connector
+
+    try:
+        trip = reverse_trip_connector(trip_id, leg_index)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return {"trip": _format_trip_response(trip)}
+
+
+@app.post("/api/trips/{trip_id}/connectors/{leg_index}/promote")
+def api_promote_trip_connector(
+    trip_id: int, leg_index: int, req: TripConnectorPromoteRequest | None = None
+) -> dict[str, Any]:
+    from app.trips import promote_trip_connector_to_trail
+
+    try:
+        res = promote_trip_connector_to_trail(
+            trip_id, leg_index, new_name=(req.new_name if req else "")
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not res:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return {"trip": _format_trip_response(res["trip"]), "trail": res["trail"]}
 
 
 @app.post("/api/trips/{trip_id}/save-combined-gpx")
