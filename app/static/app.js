@@ -5318,6 +5318,87 @@ function difficultyBadgeHtml(diff) {
   return `<span style="display:inline-block;padding:0 5px;margin-left:4px;border-radius:4px;font-size:11.5px;font-weight:600;background:${bg};color:${fg};border:1px solid ${bd};vertical-align:middle;">${sym}${escapeHtml(raw)}</span>`;
 }
 
+const _exploreSidebarCollapsed = { trips: false, library: false, other: false };
+
+function _resolveExploreLibraryTrail(p) {
+  if (!p) return null;
+  const trails = state.trails || [];
+  if (p.library_id != null) {
+    const found = trails.find((t) => Number(t.id) === Number(p.library_id));
+    return found || { id: Number(p.library_id), source: "", name: p.name || "" };
+  }
+  const ckey = String(p.cache_key || "");
+  if (ckey.startsWith("library::")) {
+    const id = Number(ckey.slice("library::".length));
+    if (Number.isFinite(id)) {
+      const found = trails.find((t) => Number(t.id) === id);
+      return found || { id, source: "", name: p.name || "" };
+    }
+  }
+  if (p.already_downloaded && trails.length) {
+    if (p.source && p.source_id != null) {
+      const bySrc = trails.find(
+        (t) => String(t.source || "") === String(p.source) && String(t.source_id || "") === String(p.source_id)
+      );
+      if (bySrc) return bySrc;
+    }
+    const want = String(p.name || "").trim().toLowerCase();
+    if (want) {
+      const byName = trails.find((t) => String(t.name || "").trim().toLowerCase() === want);
+      if (byName) return byName;
+    }
+  }
+  return null;
+}
+
+function _exploreTripNamesForFeature(p) {
+  const lib = _resolveExploreLibraryTrail(p);
+  if (!lib) return [];
+  const memberships = (typeof tripsState !== "undefined" && tripsState.memberships) || {};
+  const names = memberships[String(lib.id)] || [];
+  if (names.length) return names;
+  if (String(lib.source || "").toLowerCase() === "planned_trip") {
+    return [lib.name || p.name || "Planned Trip"];
+  }
+  return [];
+}
+
+function _exploreTrailRowHtml(f, tripNames = []) {
+  const p = f.properties;
+  const isFoc = !!p._focused;
+  const isChk = exploreCheckedKeys.has(p.cache_key);
+  const col = p._color || "#38bdf8";
+  const safeKey = escapeHtml(p.cache_key);
+  const tag = p.already_downloaded ? " • ★" : "";
+  const typeIcons = activityIconsHtml(p.activities, p.name);
+  const tripBadges = tripNames.length
+    ? `<div class="explore-row-trips">${tripNames.map((tn) => `<span class="mini-tag trip-badge" title="In trip: ${escapeHtml(tn)}">🗺 ${escapeHtml(tn)}</span>`).join("")}</div>`
+    : "";
+  return `
+    <div class="explore-trail-row ${isFoc ? "focused" : ""}" data-explore-key="${safeKey}" style="border-left-color:${col};" data-action="focus-explore" data-key="${safeKey}" tabindex="0" role="button" aria-label="${escapeHtml(p.name)} — focus on map" aria-pressed="${isFoc}">
+      <div class="explore-row-top">
+        <input type="checkbox" class="explore-row-check" ${isChk ? "checked" : ""} data-action="toggle-explore-check" data-key="${safeKey}" title="Check to save to My Trails" aria-label="Select ${escapeHtml(p.name)} to save to My Trails" />
+        <span class="explore-num-pill" style="background:${col};color:${pillTextColor(col)};">#${p._num}</span>
+        <span class="explore-row-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
+        ${typeIcons}
+      </div>
+      ${tripBadges}
+      <div class="explore-row-bottom">
+        <span>${fmtDist(p.distance_km)} • ${escapeHtml(p.route_type || "")}${tag}${difficultyBadgeHtml(p.difficulty)}</span>
+        <span class="explore-row-btns" data-action="stop">
+          ${globeButtonHtml(p.name, p.state, p.activities)}
+          <button class="btn btn-sm btn-ghost" type="button" title="Preview elevation" data-action="preview-explore" data-key="${safeKey}">🗺</button>
+          ${
+            p.already_downloaded
+              ? `<button class="btn btn-sm btn-ghost" type="button" disabled title="Already in My Trails" style="opacity:0.45;cursor:default;">✓</button>`
+              : `<button class="btn btn-sm btn-ghost" type="button" title="Add to My Trails" aria-label="Add to My Trails" data-action="download-explore" data-key="${safeKey}">+</button>`
+          }
+        </span>
+      </div>
+    </div>
+  `;
+}
+
 function renderExploreSidebarList(decorated) {
   const listEl = document.getElementById("explore-trail-list");
   const cntEl = document.getElementById("explore-list-count");
@@ -5330,44 +5411,69 @@ function renderExploreSidebarList(decorated) {
       : `<div class="empty-state small">No trails in view yet. Zoom in closer to auto-discover trails.</div>`;
     return;
   }
-  const EXPLORE_LIST_CAP = 300;
-  const shown = decorated.slice(0, EXPLORE_LIST_CAP);
-  listEl.innerHTML = shown
-    .map((f) => {
-      const p = f.properties;
-      const isFoc = !!p._focused;
-      const isChk = exploreCheckedKeys.has(p.cache_key);
-      const col = p._color || "#38bdf8";
-      const safeKey = escapeHtml(p.cache_key);
-      const tag = p.already_downloaded ? " • ★" : "";
-      const typeIcons = activityIconsHtml(p.activities, p.name);
-      return `
-        <div class="explore-trail-row ${isFoc ? "focused" : ""}" data-explore-key="${safeKey}" style="border-left-color:${col};" data-action="focus-explore" data-key="${safeKey}" tabindex="0" role="button" aria-label="${escapeHtml(p.name)} — focus on map" aria-pressed="${isFoc}">
-          <div class="explore-row-top">
-            <input type="checkbox" class="explore-row-check" ${isChk ? "checked" : ""} data-action="toggle-explore-check" data-key="${safeKey}" title="Check to save to My Trails" aria-label="Select ${escapeHtml(p.name)} to save to My Trails" />
-            <span class="explore-num-pill" style="background:${col};color:${pillTextColor(col)};">#${p._num}</span>
-            <span class="explore-row-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
-            ${typeIcons}
-          </div>
-          <div class="explore-row-bottom">
-            <span>${fmtDist(p.distance_km)} • ${escapeHtml(p.route_type || "")}${tag}${difficultyBadgeHtml(p.difficulty)}</span>
-            <span class="explore-row-btns" data-action="stop">
-              ${globeButtonHtml(p.name, p.state, p.activities)}
-              <button class="btn btn-sm btn-ghost" type="button" title="Preview elevation" data-action="preview-explore" data-key="${safeKey}">🗺</button>
-              ${
-                p.already_downloaded
-                  ? `<button class="btn btn-sm btn-ghost" type="button" disabled title="Already in My Trails" style="opacity:0.45;cursor:default;">✓</button>`
-                  : `<button class="btn btn-sm btn-ghost" type="button" title="Add to My Trails" aria-label="Add to My Trails" data-action="download-explore" data-key="${safeKey}">+</button>`
-              }
-            </span>
-          </div>
-        </div>
-      `;
-    })
-    .join("") +
-    (decorated.length > shown.length
-      ? `<div class="empty-state small">Showing ${shown.length} of ${decorated.length} trails — zoom in or filter to narrow the list.</div>`
-      : "");
+
+  const tripsItems = [];
+  const libraryItems = [];
+  const otherItems = [];
+  for (const f of decorated) {
+    const p = f.properties || {};
+    const tripNames = _exploreTripNamesForFeature(p);
+    if (tripNames.length) {
+      tripsItems.push({ f, tripNames });
+    } else if (p.already_downloaded || p.library_id != null || p.source === "library") {
+      libraryItems.push({ f, tripNames: [] });
+    } else {
+      otherItems.push({ f, tripNames: [] });
+    }
+  }
+
+  const OTHER_CAP = 300;
+  const renderSection = (key, title, icon, items, { cap = null, emptyHint = "" } = {}) => {
+    const collapsed = !!_exploreSidebarCollapsed[key];
+    const shown = cap != null ? items.slice(0, cap) : items;
+    const isEmpty = items.length === 0;
+    const bodyHtml = collapsed || isEmpty
+      ? ""
+      : `<div class="explore-section-body">` +
+        shown.map(({ f, tripNames }) => _exploreTrailRowHtml(f, tripNames)).join("") +
+        (items.length > shown.length
+          ? `<div class="empty-state small">Showing ${shown.length} of ${items.length} trails — zoom in or filter to narrow the list.</div>`
+          : "") +
+        `</div>`;
+    return `
+      <section class="explore-list-section explore-section-${key} ${isEmpty ? "is-empty" : ""}" data-explore-section-wrap="${key}">
+        <button type="button" class="explore-section-header" data-explore-section-toggle="${key}" aria-expanded="${!collapsed && !isEmpty}" ${isEmpty ? `title="${escapeHtml(emptyHint)}"` : ""}>
+          <span class="explore-section-caret" aria-hidden="true">${isEmpty ? "•" : collapsed ? "▸" : "▾"}</span>
+          <span class="explore-section-title">${icon} ${escapeHtml(title)}</span>
+          <span class="explore-section-count">(${items.length})</span>
+        </button>
+        ${bodyHtml}
+      </section>
+    `;
+  };
+
+  listEl.innerHTML =
+    renderSection("trips", "My Trips", "🗺", tripsItems, {
+      emptyHint: "No trails from your My Trips plans in this view",
+    }) +
+    renderSection("library", "My Trails", "★", libraryItems, {
+      emptyHint: "No other My Trails library tracks in this view",
+    }) +
+    renderSection("other", "Other Trails in View", "🧭", otherItems, {
+      cap: OTHER_CAP,
+      emptyHint: "No undiscovered trails in this view",
+    });
+}
+
+if (_exploreTrailListEl) {
+  _exploreTrailListEl.addEventListener("click", (e) => {
+    const toggleBtn = e.target.closest("[data-explore-section-toggle]");
+    if (!toggleBtn) return;
+    const key = toggleBtn.dataset.exploreSectionToggle;
+    if (!key || !(key in _exploreSidebarCollapsed)) return;
+    _exploreSidebarCollapsed[key] = !_exploreSidebarCollapsed[key];
+    if (exploreMapLoaded) renderExploreLayer();
+  });
 }
 
 const exploreProfileCache = new Map();
@@ -14537,6 +14643,7 @@ async function loadTripMemberships() {
     const data = await api("/api/trips/memberships");
     tripsState.memberships = data.memberships || {};
     renderTrailList();
+    if (exploreMapLoaded && exploreFeatures.length) scheduleRenderExploreLayer();
   } catch { /* badge is decorative; never block the library */ }
 }
 
@@ -18532,6 +18639,7 @@ function startPollingLoops() {
   // strand the app on "Loading library...". The map-load refresh
   // coalesces into this one instead of re-fetching everything.
   refreshLibrary({ coalesce: true });
+  loadTripMemberships();
   api("/api/health", { timeoutMs: 5000 }).then((h) => {
     if (h && h.version) {
       const verEl = document.getElementById("app-version-label");

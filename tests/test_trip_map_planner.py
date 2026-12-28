@@ -41,3 +41,14 @@ def test_explore_filter_overlay_moveable_and_persisted():
     assert "localStorage.setItem(EXPLORE_FILTER_POS_KEY" in JS
     assert "filterPos:" in JS and "saved.explore.filterPos" in JS
     assert "_clampExploreFilterPos" in JS and "setPointerCapture" in JS
+
+
+def test_explore_sidebar_three_sections():
+    # Explore left sidebar splits visible trails into My Trips, My Trails, and Other Trails in View.
+    assert "function _exploreTripNamesForFeature" in JS
+    assert 'renderSection("trips", "My Trips"' in JS
+    assert 'renderSection("library", "My Trails"' in JS
+    assert 'renderSection("other", "Other Trails in View"' in JS
+    assert ".explore-section-trips" in CSS
+    assert ".explore-section-library" in CSS
+    assert ".explore-section-other" in CSS
