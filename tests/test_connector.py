@@ -1,0 +1,195 @@
+"""Unit tests for the pure-Python 3D Terrain + OSM Vector Connector Router."""
+from __future__ import annotations
+
+import math
+import pytest
+
+from app.connector import (
+    ConnectorRules,
+    decode_terrarium_png,
+    encode_terrarium_png,
+    solve_connector_on_data,
+    suggest_trail_reversals,
+)
+
+
+@pytest.mark.parametrize("filter_type", [0, 1, 2, 3, 4])
+def test_terrarium_png_roundtrip_all_filters(filter_type: int) -> None:
+    w, h = 32, 24
+    expected = [
+        -120.5 + (r * 73.25) + (c * 19.125)
+        for r in range(h)
+        for c in range(w)
+    ]
+    png_bytes = encode_terrarium_png(w, h, expected, filter_type=filter_type)
+    dw, dh, actual = decode_terrarium_png(png_bytes)
+    assert (dw, dh) == (w, h)
+    for exp, got in zip(expected, actual):
+        # Terrarium encodes 1/256 m (~3.9 mm) resolution
+        assert abs(exp - got) < 0.01
+
+
+def test_exceeds_distance_cap_returns_shuttle_notice() -> None:
+    rules = ConnectorRules(activity="hiking", max_distance_miles=10.0)
+    # ~35 miles apart in Arizona
+    res = solve_connector_on_data((33.40, -111.90), (33.90, -111.90), rules)
+    assert res.status == "exceeds_cap"
+    assert "10 mi" in res.summary
+
+
+def test_contours_around_steep_peak_and_respects_altitude_ceiling() -> None:
+    # Start West (34.000, -111.820), End East (34.000, -111.790) (~2.76 km gap)
+    # Place a steep 1,100 m volcanic cone directly on the centerline at (34.000, -111.805)
+    start = (34.000, -111.820)
+    end = (34.000, -111.790)
+
+    def cone_dem(lat: float, lon: float) -> float:
+        dy = (lat - 34.000) * 111132.0
+        dx = (lon - (-111.805)) * 92000.0
+        r = math.hypot(dx, dy)
+        # Base plain at 1000m; steep cone rising to 1900m within r < 550m (>150% grade!)
+        return 1000.0 + 900.0 * math.exp(-(r * r) / (2.0 * 240.0 * 240.0))
+
+    rules = ConnectorRules(
+        activity="hiking",
+        max_grade_pct=25.0,
+        max_altitude_m=1250.0,
+    )
+    res = solve_connector_on_data(start, end, rules, dem_sampler=cone_dem)
+    assert res.status == "ok"
+    assert len(res.coordinates) >= 3
+    # Every vertex must stay below the 1250m ceiling and detour around the center peak!
+    max_ele = max(pt[2] for pt in res.coordinates)
+    assert max_ele <= 1250.0
+    # Center peak at (34.000, -111.805) has ele=1900m, so route must bend North or South
+    max_lat_dev = max(abs(pt[1] - 34.000) for pt in res.coordinates)
+    assert max_lat_dev > 0.003  # > 330m lateral detour around the cone!
+
+
+def test_freeway_blocks_at_grade_but_overpass_bridge_carves_across() -> None:
+    start = (33.500, -111.910)
+    end = (33.500, -111.890)
+    # North-South freeway running right between start and end at lon=-111.900
+    freeway_only = [
+        {"type": "node", "id": 1, "lat": 33.485, "lon": -111.900},
+        {"type": "node", "id": 2, "lat": 33.515, "lon": -111.900},
+        {"type": "way", "id": 100, "nodes": [1, 2], "tags": {"highway": "motorway"}},
+    ]
+    rules = ConnectorRules(activity="hiking")
+    blocked = solve_connector_on_data(start, end, rules, osm_elements=freeway_only)
+    assert blocked.status == "blocked"
+    assert "freeway" in blocked.summary.lower()
+
+    # Now add a pedestrian overpass bridge at lat=33.504 crossing the freeway!
+    with_overpass = freeway_only + [
+        {"type": "node", "id": 3, "lat": 33.504, "lon": -111.902},
+        {"type": "node", "id": 4, "lat": 33.504, "lon": -111.898},
+        {
+            "type": "way",
+            "id": 101,
+            "nodes": [3, 4],
+            "tags": {"highway": "footway", "bridge": "yes"},
+        },
+    ]
+    routed = solve_connector_on_data(start, end, rules, osm_elements=with_overpass)
+    assert routed.status == "ok"
+    # Verify the path detoured north to lat ~33.504 to use the overpass!
+    assert any(abs(pt[1] - 33.504) < 0.001 for pt in routed.coordinates)
+
+
+def test_river_crossing_bridges_only_vs_allow_fords() -> None:
+    start = (33.500, -111.910)
+    end = (33.500, -111.890)
+    river_with_ford = [
+        {"type": "node", "id": 1, "lat": 33.485, "lon": -111.900},
+        {"type": "node", "id": 2, "lat": 33.515, "lon": -111.900},
+        {"type": "way", "id": 100, "nodes": [1, 2], "tags": {"waterway": "river"}},
+        {
+            "type": "node",
+            "id": 5,
+            "lat": 33.502,
+            "lon": -111.900,
+            "tags": {"ford": "yes"},
+        },
+    ]
+    strict = solve_connector_on_data(
+        start,
+        end,
+        ConnectorRules(activity="hiking", water_crossing="bridges_only"),
+        osm_elements=river_with_ford,
+    )
+    assert strict.status == "blocked"
+    assert "river" in strict.summary.lower()
+
+    fords_ok = solve_connector_on_data(
+        start,
+        end,
+        ConnectorRules(activity="hiking", water_crossing="allow_fords"),
+        osm_elements=river_with_ford,
+    )
+    assert fords_ok.status == "ok"
+
+
+def test_ohv_disables_offtrail_and_requires_motor_legal_track() -> None:
+    start = (33.500, -111.910)
+    end = (33.500, -111.895)
+    # Footpath only: blocked for OHV
+    footpath_osm = [
+        {"type": "node", "id": 1, "lat": 33.500, "lon": -111.910},
+        {"type": "node", "id": 2, "lat": 33.500, "lon": -111.895},
+        {"type": "way", "id": 10, "nodes": [1, 2], "tags": {"highway": "footway"}},
+    ]
+    ohv_rules = ConnectorRules(activity="ohv")
+    assert ohv_rules.normalized().allow_offtrail is False
+    blocked = solve_connector_on_data(start, end, ohv_rules, osm_elements=footpath_osm)
+    assert blocked.status == "blocked"
+    assert "4wd / ohv" in blocked.summary.lower()
+
+    # Dirt 4WD track: succeeds with ~100% on-network
+    track_osm = [
+        {"type": "node", "id": 1, "lat": 33.500, "lon": -111.910},
+        {"type": "node", "id": 2, "lat": 33.503, "lon": -111.902},
+        {"type": "node", "id": 3, "lat": 33.500, "lon": -111.895},
+        {"type": "way", "id": 11, "nodes": [1, 2, 3], "tags": {"highway": "track"}},
+    ]
+    ok = solve_connector_on_data(start, end, ohv_rules, osm_elements=track_osm)
+    assert ok.status == "ok"
+    assert ok.on_network_pct >= 85.0
+
+
+def test_suggest_trail_reversals_finds_flipped_middle_trail() -> None:
+    # Trail 1 goes West -> East: (-111.90, -111.85)
+    # Trail 2 is stored backwards (East -> West): start=-111.80, end=-111.849
+    # Trail 3 goes West -> East: (-111.799, -111.75)
+    chain = [
+        {
+            "id": 1,
+            "name": "Canyon Approach",
+            "raw_start": (33.50, -111.90),
+            "raw_end": (33.50, -111.85),
+            "reversed": False,
+            "is_loop": False,
+        },
+        {
+            "id": 2,
+            "name": "Ridge Traverse",
+            "raw_start": (33.50, -111.80),
+            "raw_end": (33.50, -111.849),
+            "reversed": False,
+            "is_loop": False,
+        },
+        {
+            "id": 3,
+            "name": "Summit Spur",
+            "raw_start": (33.50, -111.799),
+            "raw_end": (33.50, -111.75),
+            "reversed": False,
+            "is_loop": False,
+        },
+    ]
+    proposals = suggest_trail_reversals(chain)
+    assert len(proposals) == 1
+    assert proposals[0]["trail_id"] == 2
+    assert proposals[0]["proposed_reversed"] is True
+    assert proposals[0]["after_gap_km"] < 0.3
+    assert proposals[0]["saved_km"] > 8.0

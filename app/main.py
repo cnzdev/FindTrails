@@ -1318,7 +1318,7 @@ def _build_editable_payload(
             tag = _local_tag(ext)
             if tag == "trail_origin" and ext.text:
                 val = ext.text.strip().lower()
-                if val in ("original", "modified", "added"):
+                if val in ("original", "modified", "added", "connector"):
                     origin = val
             elif tag:
                 dropped_ext_tags.add(tag)
@@ -1517,7 +1517,7 @@ async def api_save_edited_trail(trail_id: int, req: SaveEditedTrailRequest) -> d
         """GPX XML build + elevation enrich + ingest, all off the event
         loop (run in the worker pool by the handler below). Building
         50k-point XML and DEM enrichment must never stall the API."""
-        counts_origin = {"original": 0, "modified": 0, "added": 0}
+        counts_origin = {"original": 0, "modified": 0, "added": 0, "connector": 0}
         gpx = gpxpy.gpx.GPX()
         gpx.creator = "FindTrails (GPX Editor)"
         gpx.name = clean_new
@@ -1580,10 +1580,15 @@ async def api_save_edited_trail(trail_id: int, req: SaveEditedTrailRequest) -> d
                     segment_points.append(gpt)
                 track.segments.append(gseg)
 
+        conn_part = (
+            f", {counts_origin['connector']} connector"
+            if counts_origin["connector"]
+            else ""
+        )
         gpx.description = (req.description or "").strip() or (
             f"Edited GPX (base: {orig['filename']}) — "
             f"{counts_origin['original']} original, {counts_origin['modified']} modified, "
-            f"{counts_origin['added']} added segment(s)"
+            f"{counts_origin['added']} added{conn_part} segment(s)"
         )
 
         for wp in req.waypoints:
@@ -3296,16 +3301,40 @@ class TripRequest(BaseModel):
     end_date: str | None = None
     notes: str | None = None
     archived: bool | None = None
+    area_bbox: dict[str, float] | None = None
+    area_label: str | None = None
+    connector_rules: dict[str, Any] | None = None
 
 
 class TripTrailsRequest(BaseModel):
     trail_ids: list[int] = Field(..., min_length=1, max_length=500)
 
 
+class TripAreaTrailsRequest(BaseModel):
+    trail_ids: list[int] = Field(default_factory=list, max_length=500)
+    cache_keys: list[str] = Field(default_factory=list, max_length=500)
+
+
 class TripTrailUpdateRequest(BaseModel):
     day_date: str | None = None
     day_label: str | None = None
     note: str | None = None
+    reversed: bool | None = None
+    trim_start_idx: int | None = None
+    trim_end_idx: int | None = None
+    reset_trim: bool | None = None
+
+
+class TripReversalsApplyRequest(BaseModel):
+    reversals: dict[int, bool] = Field(default_factory=dict)
+
+
+class TripConnectorGenerateRequest(BaseModel):
+    rules: dict[str, Any] | None = None
+
+
+class TripSaveCombinedRequest(BaseModel):
+    new_name: str | None = Field(default=None, max_length=160)
 
 
 class TripExportRequest(BaseModel):
@@ -3328,6 +3357,17 @@ def _trip_or_404(trip_id: int, include_geojson: bool = False) -> dict[str, Any]:
     return trip
 
 
+def _format_trip_response(trip: dict[str, Any]) -> dict[str, Any]:
+    from app.geometry import simplify_geojson, tolerance_for_zoom
+
+    tolerance = tolerance_for_zoom(11)
+    for member in trip.get("trails") or []:
+        if member.get("geojson"):
+            member["geojson"] = simplify_geojson(member["geojson"], tolerance)
+        member.pop("file_path", None)
+    return trip
+
+
 @app.get("/api/trips")
 def api_list_trips(include_archived: bool = Query(default=False)) -> dict[str, Any]:
     from app.trips import list_trips
@@ -3347,25 +3387,24 @@ def api_create_trip(req: TripRequest) -> dict[str, Any]:
     from app.trips import create_trip
 
     try:
-        trip = create_trip(req.name, req.start_date, req.end_date, req.notes)
+        trip = create_trip(
+            req.name,
+            req.start_date,
+            req.end_date,
+            req.notes,
+            area_bbox=req.area_bbox,
+            area_label=req.area_label or "",
+            connector_rules=req.connector_rules,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    return {"trip": trip}
+    return {"trip": _format_trip_response(trip)}
 
 
 @app.get("/api/trips/{trip_id}")
 def api_get_trip(trip_id: int) -> dict[str, Any]:
-    from app.geometry import simplify_geojson, tolerance_for_zoom
-
     trip = _trip_or_404(trip_id, include_geojson=True)
-    # Overview simplification (~z11) keeps the trip map payload small;
-    # full geometry stays on the single-trail endpoint.
-    tolerance = tolerance_for_zoom(11)
-    for member in trip["trails"]:
-        if member.get("geojson"):
-            member["geojson"] = simplify_geojson(member["geojson"], tolerance)
-        member.pop("file_path", None)
-    return {"trip": trip}
+    return {"trip": _format_trip_response(trip)}
 
 
 @app.patch("/api/trips/{trip_id}")
@@ -3445,7 +3484,115 @@ def api_reorder_trip_trails(trip_id: int, req: TripTrailsRequest) -> dict[str, A
     trip = reorder_trip_trails(trip_id, req.trail_ids)
     if not trip:
         raise HTTPException(status_code=404, detail="Trip not found")
-    return {"trip": trip}
+    return {"trip": _format_trip_response(trip)}
+
+
+@app.get("/api/trips/{trip_id}/area-candidates")
+def api_trip_area_candidates(trip_id: int) -> dict[str, Any]:
+    from app.trips import get_trip_area_candidates
+
+    data = get_trip_area_candidates(trip_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return data
+
+
+@app.post("/api/trips/{trip_id}/area-trails")
+async def api_add_trip_area_trails(
+    trip_id: int, req: TripAreaTrailsRequest
+) -> dict[str, Any]:
+    from app.trips import add_area_candidates_to_trip
+
+    if not req.trail_ids and not req.cache_keys:
+        raise HTTPException(status_code=400, detail="Select at least one area trail to add")
+    try:
+        trip = await add_area_candidates_to_trip(
+            trip_id, trail_ids=req.trail_ids, cache_keys=req.cache_keys
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return {"trip": _format_trip_response(trip)}
+
+
+@app.get("/api/trips/{trip_id}/trails/{trail_id}/geometry")
+def api_get_trip_member_geometry(trip_id: int, trail_id: int) -> dict[str, Any]:
+    from app.trips import get_trip_member_full_geometry
+
+    _trip_or_404(trip_id)
+    geom = get_trip_member_full_geometry(trip_id, trail_id)
+    if not geom:
+        raise HTTPException(status_code=404, detail="Trail is not in this trip")
+    return geom
+
+
+@app.post("/api/trips/{trip_id}/connectors/preview-reversals")
+def api_preview_trip_reversals(trip_id: int) -> dict[str, Any]:
+    from app.trips import preview_trip_reversals
+
+    proposals = preview_trip_reversals(trip_id)
+    if proposals is None:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return {"proposals": proposals}
+
+
+@app.post("/api/trips/{trip_id}/connectors/apply-reversals")
+def api_apply_trip_reversals(
+    trip_id: int, req: TripReversalsApplyRequest
+) -> dict[str, Any]:
+    from app.trips import apply_trip_reversals
+
+    trip = apply_trip_reversals(trip_id, req.reversals)
+    if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return {"trip": _format_trip_response(trip)}
+
+
+@app.post("/api/trips/{trip_id}/connectors/generate")
+async def api_generate_trip_connectors(
+    trip_id: int, req: TripConnectorGenerateRequest
+) -> dict[str, Any]:
+    from app.trips import generate_trip_connectors
+
+    try:
+        trip = await generate_trip_connectors(trip_id, rules_override=req.rules)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return {"trip": _format_trip_response(trip)}
+
+
+@app.delete("/api/trips/{trip_id}/connectors")
+def api_clear_trip_connectors(trip_id: int) -> dict[str, Any]:
+    from app.trips import clear_trip_connectors
+
+    trip = clear_trip_connectors(trip_id)
+    if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return {"trip": _format_trip_response(trip)}
+
+
+@app.post("/api/trips/{trip_id}/save-combined-gpx")
+async def api_save_trip_combined_gpx(
+    trip_id: int, req: TripSaveCombinedRequest
+) -> dict[str, Any]:
+    import asyncio
+    from app.trips import save_trip_combined_gpx_to_library
+
+    _trip_or_404(trip_id)
+    loop = asyncio.get_running_loop()
+    try:
+        result = await loop.run_in_executor(
+            get_worker_pool(),
+            save_trip_combined_gpx_to_library,
+            trip_id,
+            req.new_name,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return result
 
 
 def _trip_member_payload(
@@ -3453,20 +3600,19 @@ def _trip_member_payload(
 ) -> tuple[str, bytes] | None:
     """(filename, gpx bytes) for one trip member, date-prefixed on request.
 
-    The library file is never touched: prefixing renames a copy's
-    internal course name + filename, because devices sort/show the
-    internal name."""
-    from app.trips import prefixed_course_name, rename_gpx_course, safe_gpx_filename
+    The library file is never touched: prefixing or loop-slicing/reversing
+    operates only on the exported copy."""
+    from app.trips import prefixed_course_name, render_member_export_bytes, safe_gpx_filename
 
     path = Path(member["file_path"])
     if not path.exists():
         return None
+    raw_bytes = path.read_bytes()
+    out_bytes = render_member_export_bytes(trip, member, raw_bytes, date_prefix)
     if not date_prefix:
-        return path.name, path.read_bytes()
+        return path.name, out_bytes
     course_name = prefixed_course_name(trip, member)
-    return safe_gpx_filename(course_name, path.stem), rename_gpx_course(
-        path.read_bytes(), course_name
-    )
+    return safe_gpx_filename(course_name, path.stem), out_bytes
 
 
 @app.post("/api/trips/{trip_id}/export-zip")

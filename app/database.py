@@ -171,11 +171,29 @@ def init_db() -> None:
                 end_date TEXT NOT NULL DEFAULT '',
                 notes TEXT NOT NULL DEFAULT '',
                 archived INTEGER NOT NULL DEFAULT 0,
+                area_south REAL,
+                area_north REAL,
+                area_west REAL,
+                area_east REAL,
+                area_label TEXT NOT NULL DEFAULT '',
+                connector_rules_json TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
             """
         )
+        trip_cols = {r["name"] for r in conn.execute("PRAGMA table_info(trips)").fetchall()}
+        for col_name, col_ddl in (
+            ("area_south", "REAL"),
+            ("area_north", "REAL"),
+            ("area_west", "REAL"),
+            ("area_east", "REAL"),
+            ("area_label", "TEXT NOT NULL DEFAULT ''"),
+            ("connector_rules_json", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if col_name not in trip_cols:
+                conn.execute(f"ALTER TABLE trips ADD COLUMN {col_name} {col_ddl}")
+
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS trip_trails (
@@ -185,12 +203,45 @@ def init_db() -> None:
                 day_date TEXT NOT NULL DEFAULT '',
                 day_label TEXT NOT NULL DEFAULT '',
                 note TEXT NOT NULL DEFAULT '',
+                reversed INTEGER NOT NULL DEFAULT 0,
+                trim_start_idx INTEGER,
+                trim_end_idx INTEGER,
                 PRIMARY KEY (trip_id, trail_id)
             )
             """
         )
+        tt_cols = {r["name"] for r in conn.execute("PRAGMA table_info(trip_trails)").fetchall()}
+        for col_name, col_ddl in (
+            ("reversed", "INTEGER NOT NULL DEFAULT 0"),
+            ("trim_start_idx", "INTEGER"),
+            ("trim_end_idx", "INTEGER"),
+        ):
+            if col_name not in tt_cols:
+                conn.execute(f"ALTER TABLE trip_trails ADD COLUMN {col_name} {col_ddl}")
+
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_trip_trails_trail ON trip_trails(trail_id)"
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS trip_connectors (
+                trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+                leg_index INTEGER NOT NULL,
+                from_trail_id INTEGER NOT NULL REFERENCES trails(id) ON DELETE CASCADE,
+                to_trail_id INTEGER NOT NULL REFERENCES trails(id) ON DELETE CASCADE,
+                status TEXT NOT NULL DEFAULT 'ok',
+                distance_km REAL NOT NULL DEFAULT 0,
+                elevation_gain_m REAL NOT NULL DEFAULT 0,
+                elevation_loss_m REAL NOT NULL DEFAULT 0,
+                max_grade_pct REAL NOT NULL DEFAULT 0,
+                on_network_pct REAL NOT NULL DEFAULT 0,
+                summary TEXT NOT NULL DEFAULT '',
+                warnings_json TEXT NOT NULL DEFAULT '[]',
+                geojson TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (trip_id, leg_index)
+            )
+            """
         )
         conn.execute(
             """

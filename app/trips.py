@@ -1,27 +1,45 @@
-"""My Trips: ordered collections of My Trails library trails.
+"""My Trips & Regional Route Planner: ordered collections of library trails,
+area candidate pools, non-destructive loop/trail slicing, user-confirmed
+reversals, 3D DEM + OSM connector legs, and Super-Set GPX generation.
 
-A trip is a playlist, not a copy: membership rows reference library
-trails, removing a trail from a trip never deletes the trail, and
-deleting a library trail cascades its memberships away. Dates/days/
-notes live on the membership so the same trail can sit on different
-days in different trips.
+A trip is a playlist, not a destructive copy: membership rows reference library
+trails, removing or slicing/reversing a trail in a trip never mutates or deletes
+the library GPX file on disk, and deleting a library trail cascades its
+memberships and adjacent connectors away.
 """
 from __future__ import annotations
 
-import json
-import re
+import asyncio
 from datetime import date, datetime, timezone
+import json
+import math
+from pathlib import Path
+import re
 from typing import Any
+import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape as xml_escape
 
+import gpxpy
+import gpxpy.gpx
+
 from app.config import load_settings
-from app.database import _parse_activities, get_db
-from app.gpx_utils import detect_trail_activity, estimate_activity_detail
+from app.connector import ConnectorRules, compute_connector, suggest_trail_reversals
+from app.database import (
+    _parse_activities,
+    get_db,
+    get_discovered_trail_by_key,
+    get_existing_source_keys_for,
+    list_trails_in_bbox,
+    query_discovered_in_bbox,
+)
+from app.geometry import simplify_geojson, tolerance_for_zoom
+from app.gpx_utils import detect_trail_activity, estimate_activity_detail, haversine_m
 
 MAX_TRIP_NAME = 120
 MAX_TRIP_NOTES = 2000
 MAX_MEMBER_NOTE = 500
 MAX_DAY_LABEL = 40
+MAX_AREA_LABEL = 160
 MAX_TRIP_TRAILS = 500
 
 
@@ -50,11 +68,46 @@ def _validate_trip_fields(name: Any, start: Any, end: Any, notes: Any) -> tuple[
     return clean_name, start_date, end_date, str(notes or "").strip()[:MAX_TRIP_NOTES]
 
 
+def _clean_area_bbox(raw: Any) -> tuple[float, float, float, float] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, dict):
+        s, n, w, e = raw.get("south"), raw.get("north"), raw.get("west"), raw.get("east")
+    elif isinstance(raw, (list, tuple)) and len(raw) == 4:
+        s, n, w, e = raw
+    else:
+        raise ValueError("area_bbox must contain south, north, west, east")
+    if s is None or n is None or w is None or e is None:
+        return None
+    sf, nf, wf, ef = float(s), float(n), float(w), float(e)
+    if not all(math.isfinite(v) for v in (sf, nf, wf, ef)):
+        raise ValueError("area_bbox coordinates must be finite numbers")
+    if sf < -90.0 or nf > 90.0 or sf >= nf:
+        raise ValueError("Invalid area_bbox latitude bounds")
+    if wf < -180.0 or wf > 180.0 or ef < -180.0 or ef > 180.0 or wf == ef:
+        raise ValueError("Invalid area_bbox longitude bounds")
+    return (round(sf, 6), round(nf, 6), round(wf, 6), round(ef, 6))
+
+
 _TRIP_TOTALS = """
     COUNT(tt.trail_id) AS trail_count,
     COALESCE(SUM(t.distance_km), 0) AS total_distance_km,
     COALESCE(SUM(t.elevation_gain_m), 0) AS total_elevation_gain_m
 """
+
+
+def _parse_rules_json(raw_json: Any) -> dict[str, Any]:
+    parsed: dict[str, Any] = {}
+    if isinstance(raw_json, str) and raw_json.strip():
+        try:
+            obj = json.loads(raw_json)
+            if isinstance(obj, dict):
+                parsed = obj
+        except ValueError:
+            parsed = {}
+    elif isinstance(raw_json, dict):
+        parsed = raw_json
+    return ConnectorRules.from_dict(parsed).to_dict()
 
 
 def _trip_row(row: Any) -> dict[str, Any]:
@@ -63,7 +116,149 @@ def _trip_row(row: Any) -> dict[str, Any]:
     item["trail_count"] = int(item.get("trail_count") or 0)
     item["total_distance_km"] = round(float(item.get("total_distance_km") or 0), 3)
     item["total_elevation_gain_m"] = round(float(item.get("total_elevation_gain_m") or 0), 1)
+
+    s = item.pop("area_south", None)
+    n = item.pop("area_north", None)
+    w = item.pop("area_west", None)
+    e = item.pop("area_east", None)
+    if s is not None and n is not None and w is not None and e is not None:
+        item["area_bbox"] = {"south": float(s), "north": float(n), "west": float(w), "east": float(e)}
+    else:
+        item["area_bbox"] = None
+    item["area_label"] = str(item.get("area_label") or "")
+    raw_rules = item.pop("connector_rules_json", "")
+    item["connector_rules"] = _parse_rules_json(raw_rules)
     return item
+
+
+def _flatten_geojson_coords(geojson_obj: Any) -> list[list[float]]:
+    if not isinstance(geojson_obj, dict):
+        return []
+    gtype = geojson_obj.get("type")
+    coords = geojson_obj.get("coordinates") or []
+    flat: list[list[float]] = []
+    if gtype == "LineString":
+        for pt in coords:
+            if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                flat.append([float(pt[0]), float(pt[1])])
+    elif gtype == "MultiLineString":
+        for seg in coords:
+            if not isinstance(seg, list):
+                continue
+            for pt in seg:
+                if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                    cand = [float(pt[0]), float(pt[1])]
+                    if flat and flat[-1][0] == cand[0] and flat[-1][1] == cand[1]:
+                        continue
+                    flat.append(cand)
+    return flat
+
+
+def _polyline_cum_km(flat: list[list[float]]) -> list[float]:
+    if not flat:
+        return []
+    cum = [0.0]
+    acc = 0.0
+    for i in range(1, len(flat)):
+        acc += haversine_m(flat[i - 1][1], flat[i - 1][0], flat[i][1], flat[i][0]) / 1000.0
+        cum.append(acc)
+    return cum
+
+
+def _apply_member_slice_and_direction(
+    item: dict[str, Any], raw_geojson: Any, include_geojson: bool
+) -> None:
+    """Compute effective sliced/reversed endpoints, distance, gain, and optional geojson."""
+    item["reversed"] = bool(item.get("reversed"))
+    full_dist = float(item.get("distance_km") or 0.0)
+    full_gain = float(item.get("elevation_gain_m") or 0.0)
+    full_loss = float(item.get("elevation_loss_m") or 0.0)
+    item["full_distance_km"] = round(full_dist, 3)
+    item["full_elevation_gain_m"] = round(full_gain, 1)
+
+    flat = _flatten_geojson_coords(raw_geojson)
+    n_pts = len(flat)
+    item["total_vertex_count"] = n_pts
+
+    raw_ts = item.get("trim_start_idx")
+    raw_te = item.get("trim_end_idx")
+    s_idx = 0
+    e_idx = max(0, n_pts - 1)
+    is_trimmed = False
+
+    if n_pts >= 2 and (raw_ts is not None or raw_te is not None):
+        cs = max(0, min(n_pts - 2, int(raw_ts) if raw_ts is not None else 0))
+        ce = max(cs + 1, min(n_pts - 1, int(raw_te) if raw_te is not None else (n_pts - 1)))
+        if cs > 0 or ce < n_pts - 1:
+            s_idx, e_idx = cs, ce
+            is_trimmed = True
+
+    item["trim_start_idx"] = s_idx if is_trimmed else None
+    item["trim_end_idx"] = e_idx if is_trimmed else None
+    item["is_trimmed"] = is_trimmed
+
+    if n_pts >= 2:
+        cum = _polyline_cum_km(flat)
+        total_poly_km = cum[-1] if cum[-1] > 0 else full_dist
+        item["trim_start_frac"] = round(cum[s_idx] / total_poly_km, 6) if total_poly_km > 0 else 0.0
+        item["trim_end_frac"] = round(cum[e_idx] / total_poly_km, 6) if total_poly_km > 0 else 1.0
+
+        sliced = flat[s_idx : e_idx + 1]
+        if is_trimmed:
+            sliced_km = max(0.01, cum[e_idx] - cum[s_idx])
+            ratio = min(1.0, sliced_km / total_poly_km) if total_poly_km > 0 else 1.0
+            item["distance_km"] = round(sliced_km, 3)
+            item["elevation_gain_m"] = round(full_gain * ratio, 1)
+            item["elevation_loss_m"] = round(full_loss * ratio, 1)
+            lats = [pt[1] for pt in sliced]
+            lons = [pt[0] for pt in sliced]
+            item["min_lat"], item["max_lat"] = min(lats), max(lats)
+            item["min_lon"], item["max_lon"] = min(lons), max(lons)
+
+        raw_start = (round(sliced[0][1], 6), round(sliced[0][0], 6))
+        raw_end = (round(sliced[-1][1], 6), round(sliced[-1][0], 6))
+        eff_start = raw_end if item["reversed"] else raw_start
+        eff_end = raw_start if item["reversed"] else raw_end
+
+        item["raw_sliced_start"] = [raw_start[0], raw_start[1]]
+        item["raw_sliced_end"] = [raw_end[0], raw_end[1]]
+        item["effective_start_lat"], item["effective_start_lon"] = eff_start
+        item["effective_end_lat"], item["effective_end_lon"] = eff_end
+
+        if is_trimmed and str(item.get("route_type") or "").lower() == "loop":
+            if haversine_m(raw_start[0], raw_start[1], raw_end[0], raw_end[1]) > 100.0:
+                item["route_type"] = "Partial Loop"
+
+        if include_geojson:
+            ordered_coords = list(reversed(sliced)) if item["reversed"] else sliced
+            if is_trimmed or item["reversed"]:
+                item["geojson"] = {"type": "LineString", "coordinates": ordered_coords}
+            else:
+                item["geojson"] = raw_geojson
+    else:
+        slat = float(item.get("start_lat") or 0.0)
+        slon = float(item.get("start_lon") or 0.0)
+        elat = float(item.get("end_lat") or slat)
+        elon = float(item.get("end_lon") or slon)
+        item["trim_start_frac"] = 0.0
+        item["trim_end_frac"] = 1.0
+        item["raw_sliced_start"] = [slat, slon]
+        item["raw_sliced_end"] = [elat, elon]
+        if item["reversed"]:
+            item["effective_start_lat"], item["effective_start_lon"] = elat, elon
+            item["effective_end_lat"], item["effective_end_lon"] = slat, slon
+        else:
+            item["effective_start_lat"], item["effective_start_lon"] = slat, slon
+            item["effective_end_lat"], item["effective_end_lon"] = elat, elon
+        if include_geojson:
+            item["geojson"] = raw_geojson
+
+    if not include_geojson:
+        item.pop("geojson", None)
+
+
+def _clear_trip_connectors_conn(conn: Any, trip_id: int) -> None:
+    conn.execute("DELETE FROM trip_connectors WHERE trip_id = ?", (trip_id,))
 
 
 def list_trips(include_archived: bool = False) -> list[dict[str, Any]]:
@@ -131,15 +326,15 @@ def get_trip(trip_id: int, include_geojson: bool = False) -> dict[str, Any] | No
         if not row:
             return None
         trip = _trip_row(row)
-        geo_col = ", t.geojson" if include_geojson else ""
         members = conn.execute(
-            f"""
+            """
             SELECT tt.position, tt.day_date, tt.day_label, tt.note AS trip_note,
+                   tt.reversed, tt.trim_start_idx, tt.trim_end_idx,
                    t.id, t.name, t.filename, t.file_path, t.country, t.state,
                    t.source, t.distance_km, t.elevation_gain_m,
                    t.elevation_loss_m, t.route_type, t.difficulty,
                    t.activities, t.min_lat, t.max_lat, t.min_lon, t.max_lon,
-                   t.start_lat, t.start_lon, t.end_lat, t.end_lon{geo_col}
+                   t.start_lat, t.start_lon, t.end_lat, t.end_lon, t.geojson
             FROM trip_trails tt
             JOIN trails t ON t.id = tt.trail_id
             WHERE tt.trip_id = ?
@@ -147,12 +342,30 @@ def get_trip(trip_id: int, include_geojson: bool = False) -> dict[str, Any] | No
             """,
             (trip_id,),
         ).fetchall()
+        conn_rows = conn.execute(
+            """
+            SELECT * FROM trip_connectors
+            WHERE trip_id = ?
+            ORDER BY leg_index ASC
+            """,
+            (trip_id,),
+        ).fetchall()
+
     trails = []
     settings = load_settings()
     total_est_min = 0
+    eff_dist_sum = 0.0
+    eff_gain_sum = 0.0
     for m in members:
         item = dict(m)
         item["activities"] = _parse_activities(item.get("activities"))
+        try:
+            raw_geo = json.loads(item["geojson"]) if item.get("geojson") else None
+        except (TypeError, ValueError):
+            raw_geo = None
+        _apply_member_slice_and_direction(item, raw_geo, include_geojson=include_geojson)
+        eff_dist_sum += float(item.get("distance_km") or 0.0)
+        eff_gain_sum += float(item.get("elevation_gain_m") or 0.0)
         act = detect_trail_activity(
             trail_name=str(item.get("name") or ""),
             source=str(item.get("source") or ""),
@@ -161,32 +374,88 @@ def get_trip(trip_id: int, include_geojson: bool = False) -> dict[str, Any] | No
         est = estimate_activity_detail(
             float(item.get("distance_km") or 0),
             float(item.get("elevation_gain_m") or 0),
-            activity=act, settings=settings)
+            activity=act,
+            settings=settings,
+        )
         item["est_minutes"] = est["minutes"]
         item["est_activity"] = act
         item["est_flat_mph"] = est["flat_mph"]
         item["est_climb_ft_per_hr"] = est["climb_ft_per_hr"]
         item["est_basis"] = est["basis"]
         total_est_min += est["minutes"]
-        if include_geojson:
-            try:
-                item["geojson"] = json.loads(item["geojson"])
-            except (TypeError, ValueError):
-                item["geojson"] = None
         trails.append(item)
+
     trip["trails"] = trails
     trip["total_est_minutes"] = total_est_min
+    trip["total_distance_km"] = round(eff_dist_sum, 3)
+    trip["total_elevation_gain_m"] = round(eff_gain_sum, 1)
+
+    connectors: list[dict[str, Any]] = []
+    conn_dist_sum = 0.0
+    conn_gain_sum = 0.0
+    for cr in conn_rows:
+        cd = dict(cr)
+        try:
+            cd["warnings"] = json.loads(cd.pop("warnings_json", "[]") or "[]")
+        except (TypeError, ValueError):
+            cd["warnings"] = []
+        raw_cgeo = cd.get("geojson") or ""
+        if include_geojson and raw_cgeo:
+            try:
+                cd["geojson"] = json.loads(raw_cgeo)
+            except (TypeError, ValueError):
+                cd["geojson"] = None
+        else:
+            cd.pop("geojson", None)
+        if cd.get("status") == "ok":
+            conn_dist_sum += float(cd.get("distance_km") or 0.0)
+            conn_gain_sum += float(cd.get("elevation_gain_m") or 0.0)
+        connectors.append(cd)
+
+    trip["connectors"] = connectors
+    trip["connector_distance_km"] = round(conn_dist_sum, 3)
+    trip["connector_elevation_gain_m"] = round(conn_gain_sum, 1)
+    trip["combined_distance_km"] = round(eff_dist_sum + conn_dist_sum, 3)
+    trip["combined_elevation_gain_m"] = round(eff_gain_sum + conn_gain_sum, 1)
     return trip
 
 
-def create_trip(name: Any, start_date: Any = "", end_date: Any = "", notes: Any = "") -> dict[str, Any]:
+def create_trip(
+    name: Any,
+    start_date: Any = "",
+    end_date: Any = "",
+    notes: Any = "",
+    *,
+    area_bbox: Any = None,
+    area_label: Any = "",
+    connector_rules: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     clean = _validate_trip_fields(name, start_date, end_date, notes)
+    bbox = _clean_area_bbox(area_bbox)
+    clean_area_label = str(area_label or "").strip()[:MAX_AREA_LABEL]
+    rules_json = (
+        json.dumps(ConnectorRules.from_dict(connector_rules).to_dict(), separators=(",", ":"))
+        if connector_rules
+        else ""
+    )
     now = _now()
     with get_db() as conn:
         cur = conn.execute(
-            "INSERT INTO trips (name, start_date, end_date, notes, archived, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, 0, ?, ?)",
-            (*clean, now, now),
+            "INSERT INTO trips (name, start_date, end_date, notes, archived,"
+            " area_south, area_north, area_west, area_east, area_label, connector_rules_json,"
+            " created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                *clean,
+                bbox[0] if bbox else None,
+                bbox[1] if bbox else None,
+                bbox[2] if bbox else None,
+                bbox[3] if bbox else None,
+                clean_area_label,
+                rules_json,
+                now,
+                now,
+            ),
         )
         trip_id = int(cur.lastrowid)
     return get_trip(trip_id)  # type: ignore[return-value]
@@ -207,13 +476,34 @@ def update_trip(trip_id: int, fields: dict[str, Any]) -> dict[str, Any] | None:
         archived = merged["archived"]
         if "archived" in fields and fields["archived"] is not None:
             archived = 1 if fields["archived"] else 0
+
+        s, n, w, e = (
+            merged.get("area_south"),
+            merged.get("area_north"),
+            merged.get("area_west"),
+            merged.get("area_east"),
+        )
+        if "area_bbox" in fields:
+            bbox = _clean_area_bbox(fields["area_bbox"])
+            s, n, w, e = bbox if bbox else (None, None, None, None)
+
+        area_label = merged.get("area_label") or ""
+        if "area_label" in fields and fields["area_label"] is not None:
+            area_label = str(fields["area_label"]).strip()[:MAX_AREA_LABEL]
+
+        rules_json = merged.get("connector_rules_json") or ""
+        if "connector_rules" in fields and fields["connector_rules"] is not None:
+            rules_json = json.dumps(
+                ConnectorRules.from_dict(fields["connector_rules"]).to_dict(),
+                separators=(",", ":"),
+            )
+
         conn.execute(
             "UPDATE trips SET name = ?, start_date = ?, end_date = ?, notes = ?,"
-            " archived = ?, updated_at = ? WHERE id = ?",
-            (*clean, archived, _now(), trip_id),
+            " archived = ?, area_south = ?, area_north = ?, area_west = ?, area_east = ?,"
+            " area_label = ?, connector_rules_json = ?, updated_at = ? WHERE id = ?",
+            (*clean, archived, s, n, w, e, area_label, rules_json, _now(), trip_id),
         )
-        # Clear any member day_date that now falls outside the updated trip range
-        # so HTML5 min/max date inputs and Day N math stay valid.
         new_start, new_end = clean[1], clean[2]
         cleared_dates = 0
         if new_start or new_end:
@@ -249,12 +539,19 @@ def duplicate_trip(trip_id: int) -> dict[str, Any] | None:
         return None
     copy = create_trip(
         f"{source['name']} copy"[:MAX_TRIP_NAME],
-        source["start_date"], source["end_date"], source["notes"],
+        source["start_date"],
+        source["end_date"],
+        source["notes"],
+        area_bbox=source.get("area_bbox"),
+        area_label=source.get("area_label") or "",
+        connector_rules=source.get("connector_rules"),
     )
     with get_db() as conn:
         conn.execute(
-            "INSERT INTO trip_trails (trip_id, trail_id, position, day_date, day_label, note)"
-            " SELECT ?, trail_id, position, day_date, day_label, note"
+            "INSERT INTO trip_trails (trip_id, trail_id, position, day_date, day_label, note,"
+            " reversed, trim_start_idx, trim_end_idx)"
+            " SELECT ?, trail_id, position, day_date, day_label, note,"
+            " reversed, trim_start_idx, trim_end_idx"
             " FROM trip_trails WHERE trip_id = ?",
             (copy["id"], trip_id),
         )
@@ -296,6 +593,7 @@ def add_trails_to_trip(trip_id: int, trail_ids: list[int]) -> dict[str, Any] | N
             next_pos += 1
             added += 1
         if added:
+            _clear_trip_connectors_conn(conn, trip_id)
             conn.execute("UPDATE trips SET updated_at = ? WHERE id = ?", (_now(), trip_id))
     trip = get_trip(trip_id)
     if trip is not None:
@@ -310,6 +608,7 @@ def remove_trail_from_trip(trip_id: int, trail_id: int) -> bool:
             (trip_id, trail_id),
         )
         if cur.rowcount:
+            _clear_trip_connectors_conn(conn, trip_id)
             conn.execute("UPDATE trips SET updated_at = ? WHERE id = ?", (_now(), trip_id))
         return cur.rowcount > 0
 
@@ -325,6 +624,10 @@ def update_trip_trail(
         ).fetchone()
         if not trip or not member:
             return None
+        trail_row = conn.execute(
+            "SELECT geojson FROM trails WHERE id = ?", (trail_id,)
+        ).fetchone()
+
         day_date = member["day_date"]
         if "day_date" in fields and fields["day_date"] is not None:
             day_date = _clean_date(fields["day_date"], "Trail date")
@@ -338,11 +641,55 @@ def update_trip_trail(
         note = member["note"]
         if "note" in fields and fields["note"] is not None:
             note = str(fields["note"]).strip()[:MAX_MEMBER_NOTE]
+
+        old_rev = int(member["reversed"] or 0)
+        new_rev = old_rev
+        if "reversed" in fields and fields["reversed"] is not None:
+            new_rev = 1 if bool(fields["reversed"]) else 0
+
+        old_ts = member["trim_start_idx"]
+        old_te = member["trim_end_idx"]
+        new_ts = old_ts
+        new_te = old_te
+
+        if "reset_trim" in fields and fields["reset_trim"]:
+            new_ts, new_te = None, None
+        elif "trim_start_idx" in fields or "trim_end_idx" in fields:
+            raw_geo = None
+            if trail_row and trail_row["geojson"]:
+                try:
+                    raw_geo = json.loads(trail_row["geojson"])
+                except ValueError:
+                    raw_geo = None
+            n_pts = len(_flatten_geojson_coords(raw_geo))
+            if n_pts < 2:
+                raise ValueError("Trail has too few vertices to cut/trim")
+            cand_s = fields.get("trim_start_idx", old_ts)
+            cand_e = fields.get("trim_end_idx", old_te)
+            if cand_s is None and cand_e is None:
+                new_ts, new_te = None, None
+            else:
+                s_val = 0 if cand_s is None else int(cand_s)
+                e_val = (n_pts - 1) if cand_e is None else int(cand_e)
+                if s_val < 0 or e_val >= n_pts or s_val >= e_val:
+                    raise ValueError(
+                        f"Cut range [{s_val}..{e_val}] is invalid for trail with {n_pts} points"
+                    )
+                if s_val == 0 and e_val == n_pts - 1:
+                    new_ts, new_te = None, None
+                else:
+                    new_ts, new_te = s_val, e_val
+
+        geom_changed = (new_rev != old_rev) or (new_ts != old_ts) or (new_te != old_te)
+
         conn.execute(
-            "UPDATE trip_trails SET day_date = ?, day_label = ?, note = ?"
+            "UPDATE trip_trails SET day_date = ?, day_label = ?, note = ?,"
+            " reversed = ?, trim_start_idx = ?, trim_end_idx = ?"
             " WHERE trip_id = ? AND trail_id = ?",
-            (day_date, day_label, note, trip_id, trail_id),
+            (day_date, day_label, note, new_rev, new_ts, new_te, trip_id, trail_id),
         )
+        if geom_changed:
+            _clear_trip_connectors_conn(conn, trip_id)
         conn.execute("UPDATE trips SET updated_at = ? WHERE id = ?", (_now(), trip_id))
     return get_trip(trip_id)
 
@@ -359,15 +706,50 @@ def reorder_trip_trails(trip_id: int, trail_ids: list[int]) -> dict[str, Any] | 
             ).fetchall()
         ]
         wanted = [int(t) for t in trail_ids if int(t) in set(members)]
-        # Any members the client omitted keep their relative order at the end.
         ordered = wanted + [t for t in members if t not in set(wanted)]
-        for pos, tid in enumerate(ordered):
-            conn.execute(
-                "UPDATE trip_trails SET position = ? WHERE trip_id = ? AND trail_id = ?",
-                (pos, trip_id, tid),
-            )
-        conn.execute("UPDATE trips SET updated_at = ? WHERE id = ?", (_now(), trip_id))
+        if ordered != members:
+            for pos, tid in enumerate(ordered):
+                conn.execute(
+                    "UPDATE trip_trails SET position = ? WHERE trip_id = ? AND trail_id = ?",
+                    (pos, trip_id, tid),
+                )
+            _clear_trip_connectors_conn(conn, trip_id)
+            conn.execute("UPDATE trips SET updated_at = ? WHERE id = ?", (_now(), trip_id))
     return get_trip(trip_id)
+
+
+def get_trip_member_full_geometry(trip_id: int, trail_id: int) -> dict[str, Any] | None:
+    """Return canonical un-simplified coordinates + cumulative km for interactive loop cutting."""
+    with get_db() as conn:
+        row = conn.execute(
+            """
+            SELECT tt.reversed, tt.trim_start_idx, tt.trim_end_idx,
+                   t.id, t.name, t.route_type, t.distance_km, t.geojson
+            FROM trip_trails tt
+            JOIN trails t ON t.id = tt.trail_id
+            WHERE tt.trip_id = ? AND tt.trail_id = ?
+            """,
+            (trip_id, trail_id),
+        ).fetchone()
+    if not row:
+        return None
+    try:
+        raw_geo = json.loads(row["geojson"]) if row["geojson"] else None
+    except ValueError:
+        raw_geo = None
+    flat = _flatten_geojson_coords(raw_geo)
+    cum = [round(v, 4) for v in _polyline_cum_km(flat)]
+    return {
+        "trail_id": int(row["id"]),
+        "name": row["name"],
+        "route_type": row["route_type"],
+        "reversed": bool(row["reversed"]),
+        "trim_start_idx": row["trim_start_idx"],
+        "trim_end_idx": row["trim_end_idx"],
+        "total_vertex_count": len(flat),
+        "coordinates": flat,
+        "cumulative_km": cum,
+    }
 
 
 def trip_memberships() -> dict[str, list[str]]:
@@ -384,7 +766,622 @@ def trip_memberships() -> dict[str, list[str]]:
     return out
 
 
-# ---------------------------------------------------------- date-prefix naming
+# ---------------------------------------------------------- Area Candidates
+
+def get_trip_area_candidates(trip_id: int) -> dict[str, Any] | None:
+    """Return all My Trails + Explore cached trails in the trip's area bbox."""
+    trip = get_trip(trip_id, include_geojson=False)
+    if not trip:
+        return None
+    bbox = trip.get("area_bbox")
+    inferred = False
+    if not bbox and trip["trails"]:
+        lats = [m["min_lat"] for m in trip["trails"] if m.get("min_lat") is not None] + [
+            m["max_lat"] for m in trip["trails"] if m.get("max_lat") is not None
+        ]
+        lons = [m["min_lon"] for m in trip["trails"] if m.get("min_lon") is not None] + [
+            m["max_lon"] for m in trip["trails"] if m.get("max_lon") is not None
+        ]
+        if lats and lons:
+            pad = 0.06
+            bbox = {
+                "south": max(-89.9, min(lats) - pad),
+                "north": min(89.9, max(lats) + pad),
+                "west": max(-180.0, min(lons) - pad),
+                "east": min(180.0, max(lons) + pad),
+            }
+            inferred = True
+
+    if not bbox:
+        return {
+            "trip_id": trip_id,
+            "has_area": False,
+            "inferred_bbox": False,
+            "area_bbox": None,
+            "area_label": trip.get("area_label") or "",
+            "candidates": [],
+        }
+
+    s, n, w, e = bbox["south"], bbox["north"], bbox["west"], bbox["east"]
+    center = ((s + n) * 0.5, (w + e) * 0.5)
+    in_trip_ids = {int(m["id"]) for m in trip["trails"]}
+    tol = tolerance_for_zoom(12)
+
+    lib_rows = list_trails_in_bbox(s, n, w, e, include_geojson=True, limit=300, order_center=center)
+    disc_rows = query_discovered_in_bbox(s, n, w, e, limit=350, center=center)
+    saved_source_keys = get_existing_source_keys_for([r["cache_key"] for r in disc_rows])
+
+    candidates: list[dict[str, Any]] = []
+    for t in lib_rows:
+        tid = int(t["id"])
+        geo = simplify_geojson(t.get("geojson"), tol) if t.get("geojson") else None
+        candidates.append(
+            {
+                "cache_key": f"library::{tid}",
+                "library_id": tid,
+                "in_library": True,
+                "in_trip": tid in in_trip_ids,
+                "source": t.get("source") or "library",
+                "source_label": "My Trails",
+                "name": t["name"],
+                "country": t.get("country") or "",
+                "state": t.get("state") or "",
+                "distance_km": round(float(t.get("distance_km") or 0.0), 2),
+                "elevation_gain_m": round(float(t.get("elevation_gain_m") or 0.0), 1),
+                "route_type": t.get("route_type") or "One-Way",
+                "difficulty": t.get("difficulty") or "",
+                "activities": t.get("activities") or [],
+                "start_lat": t.get("start_lat"),
+                "start_lon": t.get("start_lon"),
+                "geojson": geo,
+            }
+        )
+
+    for d in disc_rows:
+        ckey = d["cache_key"]
+        if ckey in saved_source_keys:
+            continue  # already represented by the My Trails row above
+        try:
+            dgeo = json.loads(d["geojson"]) if isinstance(d.get("geojson"), str) else d.get("geojson")
+        except (TypeError, ValueError):
+            dgeo = None
+        if dgeo:
+            dgeo = simplify_geojson(dgeo, tol)
+        candidates.append(
+            {
+                "cache_key": ckey,
+                "library_id": None,
+                "in_library": False,
+                "in_trip": False,
+                "source": d.get("source") or "",
+                "source_id": d.get("source_id") or "",
+                "source_label": d.get("source_label") or d.get("source") or "Explore",
+                "name": d["name"],
+                "country": d.get("country") or "",
+                "state": d.get("state") or "",
+                "distance_km": round(float(d.get("distance_km") or 0.0), 2),
+                "elevation_gain_m": 0.0,
+                "route_type": d.get("route_type") or "Trail",
+                "difficulty": d.get("difficulty") or "",
+                "activities": _parse_activities(d.get("activities")),
+                "start_lat": d.get("start_lat"),
+                "start_lon": d.get("start_lon"),
+                "url": d.get("url") or "",
+                "geojson": dgeo,
+            }
+        )
+
+    return {
+        "trip_id": trip_id,
+        "has_area": True,
+        "inferred_bbox": inferred,
+        "area_bbox": bbox,
+        "area_label": trip.get("area_label") or "",
+        "candidates": candidates,
+    }
+
+
+async def materialize_discovered_trail(cache_key: str) -> int:
+    """Ensure ``cache_key`` exists in My Trails library and return its ``trail_id``."""
+    from app.organizer import ingest_gpx_bytes
+    from app.sources import get_source
+
+    if cache_key.startswith("library::"):
+        tid = int(cache_key.split("::", 1)[1])
+        with get_db() as conn:
+            row = conn.execute("SELECT id FROM trails WHERE id = ?", (tid,)).fetchone()
+        if not row:
+            raise ValueError("Library trail not found")
+        return tid
+
+    if "::" not in cache_key:
+        raise ValueError("Invalid area trail key")
+
+    source, source_id = cache_key.split("::", 1)
+    with get_db() as conn:
+        existing = conn.execute(
+            "SELECT id FROM trails WHERE source = ? AND source_id = ? LIMIT 1",
+            (source, source_id),
+        ).fetchone()
+    if existing:
+        return int(existing["id"])
+
+    cached = get_discovered_trail_by_key(cache_key)
+    tname = (cached or {}).get("name") or f"Route {source_id}"
+    url = (cached or {}).get("url") or ""
+
+    gpx_bytes: bytes | None = None
+    filename = f"{tname}.gpx"
+    try:
+        adapter = get_source(source)
+        gpx_bytes, filename = await adapter.download_gpx(source_id, fallback_name=tname)
+    except Exception:
+        if not cached or not cached.get("geojson"):
+            raise ValueError(f"Could not download or reconstruct '{tname}'")
+        geom = (
+            json.loads(cached["geojson"])
+            if isinstance(cached["geojson"], str)
+            else cached["geojson"]
+        )
+        gtype = (geom or {}).get("type")
+        coords = (geom or {}).get("coordinates") or []
+        lines = [coords] if gtype == "LineString" else (coords if gtype == "MultiLineString" else [])
+        if not lines:
+            raise ValueError(f"No route geometry available for '{tname}'")
+        gpx = gpxpy.gpx.GPX()
+        gpx.creator = f"FindTrails ({source})"
+        gpx.name = tname
+        trk = gpxpy.gpx.GPXTrack(name=tname)
+        gpx.tracks.append(trk)
+        for line in lines:
+            seg = gpxpy.gpx.GPXTrackSegment()
+            for pt in line:
+                if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                    seg.points.append(
+                        gpxpy.gpx.GPXTrackPoint(latitude=float(pt[1]), longitude=float(pt[0]))
+                    )
+            if len(seg.points) >= 2:
+                trk.segments.append(seg)
+        if not trk.segments:
+            raise ValueError(f"Track segments too short for '{tname}'")
+        gpx_bytes = gpx.to_xml().encode("utf-8")
+
+    settings = load_settings()
+    activities = _parse_activities((cached or {}).get("activities"))
+    difficulty = (cached or {}).get("difficulty") or ""
+    result = await asyncio.to_thread(
+        ingest_gpx_bytes,
+        gpx_bytes,
+        filename,
+        source,
+        source_id,
+        url,
+        tname,
+        False,
+        settings,
+        difficulty,
+        activities,
+    )
+    if result.trail and result.trail.get("id"):
+        return int(result.trail["id"])
+    raise ValueError(result.message or f"Failed to import '{tname}'")
+
+
+async def add_area_candidates_to_trip(
+    trip_id: int,
+    *,
+    trail_ids: list[int] | None = None,
+    cache_keys: list[str] | None = None,
+) -> dict[str, Any] | None:
+    if not get_trip(trip_id, include_geojson=False):
+        return None
+    resolved_ids: list[int] = [int(t) for t in (trail_ids or [])]
+    for key in cache_keys or []:
+        tid = await materialize_discovered_trail(str(key))
+        resolved_ids.append(tid)
+    if not resolved_ids:
+        return get_trip(trip_id, include_geojson=True)
+    add_trails_to_trip(trip_id, resolved_ids)
+    return get_trip(trip_id, include_geojson=True)
+
+
+# ---------------------------------------------------------- Reversals & Connectors
+
+def preview_trip_reversals(trip_id: int) -> list[dict[str, Any]] | None:
+    trip = get_trip(trip_id, include_geojson=True)
+    if not trip:
+        return None
+    chain: list[dict[str, Any]] = []
+    for m in trip["trails"]:
+        rs = tuple(m["raw_sliced_start"])
+        re_pt = tuple(m["raw_sliced_end"])
+        is_closed = (not m.get("is_trimmed")) and (
+            str(m.get("route_type") or "").lower() == "loop"
+            or haversine_m(rs[0], rs[1], re_pt[0], re_pt[1]) <= 120.0
+        )
+        chain.append(
+            {
+                "id": int(m["id"]),
+                "name": m["name"],
+                "raw_start": rs,
+                "raw_end": re_pt,
+                "reversed": bool(m.get("reversed")),
+                "is_loop": is_closed,
+            }
+        )
+    return suggest_trail_reversals(chain)
+
+
+def apply_trip_reversals(
+    trip_id: int, reversals: dict[int, bool]
+) -> dict[str, Any] | None:
+    with get_db() as conn:
+        if not conn.execute("SELECT 1 FROM trips WHERE id = ?", (trip_id,)).fetchone():
+            return None
+        changed = False
+        for tid, rev in reversals.items():
+            cur = conn.execute(
+                "UPDATE trip_trails SET reversed = ? WHERE trip_id = ? AND trail_id = ?",
+                (1 if rev else 0, trip_id, int(tid)),
+            )
+            if cur.rowcount:
+                changed = True
+        if changed:
+            _clear_trip_connectors_conn(conn, trip_id)
+            conn.execute("UPDATE trips SET updated_at = ? WHERE id = ?", (_now(), trip_id))
+    return get_trip(trip_id, include_geojson=True)
+
+
+def clear_trip_connectors(trip_id: int) -> dict[str, Any] | None:
+    with get_db() as conn:
+        if not conn.execute("SELECT 1 FROM trips WHERE id = ?", (trip_id,)).fetchone():
+            return None
+        _clear_trip_connectors_conn(conn, trip_id)
+        conn.execute("UPDATE trips SET updated_at = ? WHERE id = ?", (_now(), trip_id))
+    return get_trip(trip_id, include_geojson=True)
+
+
+async def generate_trip_connectors(
+    trip_id: int, rules_override: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
+    if rules_override is not None:
+        updated = update_trip(trip_id, {"connector_rules": rules_override})
+        if not updated:
+            return None
+    trip = get_trip(trip_id, include_geojson=True)
+    if not trip:
+        return None
+
+    trails = trip["trails"]
+    if len(trails) < 2:
+        return clear_trip_connectors(trip_id)
+
+    rules = ConnectorRules.from_dict(trip.get("connector_rules"))
+    sem = asyncio.Semaphore(3)
+
+    async def _solve_leg(leg_idx: int) -> tuple[int, int, int, Any]:
+        a = trails[leg_idx]
+        b = trails[leg_idx + 1]
+        start = (float(a["effective_end_lat"]), float(a["effective_end_lon"]))
+        end = (float(b["effective_start_lat"]), float(b["effective_start_lon"]))
+        async with sem:
+            res = await compute_connector(start, end, rules)
+        return leg_idx, int(a["id"]), int(b["id"]), res
+
+    solved = await asyncio.gather(*(_solve_leg(i) for i in range(len(trails) - 1)))
+
+    now = _now()
+    with get_db() as conn:
+        if not conn.execute("SELECT 1 FROM trips WHERE id = ?", (trip_id,)).fetchone():
+            return None
+        _clear_trip_connectors_conn(conn, trip_id)
+        for leg_idx, from_id, to_id, res in solved:
+            geo = res.to_geojson()
+            conn.execute(
+                """
+                INSERT INTO trip_connectors (
+                    trip_id, leg_index, from_trail_id, to_trail_id, status,
+                    distance_km, elevation_gain_m, elevation_loss_m, max_grade_pct,
+                    on_network_pct, summary, warnings_json, geojson, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    trip_id,
+                    leg_idx,
+                    from_id,
+                    to_id,
+                    res.status,
+                    res.distance_km,
+                    res.elevation_gain_m,
+                    res.elevation_loss_m,
+                    res.max_grade_pct,
+                    res.on_network_pct,
+                    res.summary,
+                    json.dumps(res.warnings),
+                    json.dumps(geo, separators=(",", ":")) if geo else "",
+                    now,
+                ),
+            )
+        conn.execute("UPDATE trips SET updated_at = ? WHERE id = ?", (now, trip_id))
+    return get_trip(trip_id, include_geojson=True)
+
+
+# ---------------------------------------------------------- Full-Res GPX Slicing & Super-Set GPX
+
+def _extract_member_gpx_points(member: dict[str, Any]) -> list[gpxpy.gpx.GPXTrackPoint]:
+    """Load full-resolution GPX points for a trip member, applying slice + reversal."""
+    pts: list[gpxpy.gpx.GPXTrackPoint] = []
+    fpath = Path(str(member.get("file_path") or ""))
+    if fpath.is_file():
+        try:
+            raw = fpath.read_bytes()
+            try:
+                text = raw.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                text = raw.decode("latin-1")
+            parsed = gpxpy.parse(text)
+            for trk in parsed.tracks:
+                for seg in trk.segments:
+                    for p in seg.points:
+                        pts.append(
+                            gpxpy.gpx.GPXTrackPoint(
+                                latitude=float(p.latitude),
+                                longitude=float(p.longitude),
+                                elevation=float(p.elevation) if p.elevation is not None else None,
+                            )
+                        )
+            if not pts:
+                for rte in parsed.routes:
+                    for p in rte.points:
+                        pts.append(
+                            gpxpy.gpx.GPXTrackPoint(
+                                latitude=float(p.latitude),
+                                longitude=float(p.longitude),
+                                elevation=float(p.elevation) if p.elevation is not None else None,
+                            )
+                        )
+        except Exception:
+            pts = []
+
+    if len(pts) < 2:
+        # Fallback to GeoJSON coordinates
+        flat = _flatten_geojson_coords(member.get("geojson"))
+        # Note: if member["geojson"] was already sliced/reversed by get_trip, handle directly
+        if flat:
+            return [gpxpy.gpx.GPXTrackPoint(latitude=pt[1], longitude=pt[0]) for pt in flat]
+        return []
+
+    if member.get("is_trimmed") and len(pts) >= 2:
+        # Map canonical arc-length fractions [trim_start_frac, trim_end_frac] onto full-res GPX
+        # so self-overlapping loops never confuse outbound vs return trailhead vertices!
+        cum_m = [0.0]
+        acc = 0.0
+        for i in range(1, len(pts)):
+            acc += haversine_m(pts[i - 1].latitude, pts[i - 1].longitude, pts[i].latitude, pts[i].longitude)
+            cum_m.append(acc)
+        total_m = cum_m[-1]
+        if total_m > 0:
+            fs = float(member.get("trim_start_frac") or 0.0)
+            fe = float(member.get("trim_end_frac") or 1.0)
+            target_s = fs * total_m
+            target_e = fe * total_m
+            s_i = min(range(len(pts) - 1), key=lambda k: abs(cum_m[k] - target_s))
+            e_i = min(range(s_i + 1, len(pts)), key=lambda k: abs(cum_m[k] - target_e))
+            pts = pts[s_i : e_i + 1]
+
+    if member.get("reversed"):
+        pts = list(reversed(pts))
+    return pts
+
+
+def build_trip_combined_gpx_bytes(
+    trip_id: int, plan_name: str | None = None
+) -> tuple[bytes, str, dict[str, int]]:
+    """Construct the Super-Set GPX XML bytes for ``trip_id``.
+
+    Includes:
+    - ``<trail_origin>original</trail_origin>`` segments for real trails
+    - ``<trail_origin>connector</trail_origin>`` segments for app-created connectors
+    - Distinct ``<wpt>`` markers at real trail starts/ends and connector transitions.
+    """
+    trip = get_trip(trip_id, include_geojson=True)
+    if not trip:
+        raise ValueError("Trip not found")
+    trails = trip["trails"]
+    if not trails:
+        raise ValueError("Add at least one trail to the plan before saving a combined GPX")
+
+    title = (str(plan_name or "").strip() or f"{trip['name']} (Complete Plan)")[:MAX_TRIP_NAME]
+    conn_by_leg = {int(c["leg_index"]): c for c in (trip.get("connectors") or [])}
+
+    gpx = gpxpy.gpx.GPX()
+    gpx.creator = "FindTrails (Trip Planner)"
+    gpx.name = title
+
+    trk = gpxpy.gpx.GPXTrack(name=title)
+    gpx.tracks.append(trk)
+
+    real_seg_count = 0
+    conn_seg_count = 0
+
+    for idx, member in enumerate(trails):
+        pts = _extract_member_gpx_points(member)
+        if len(pts) < 2:
+            continue
+
+        dir_notes: list[str] = []
+        if member.get("is_trimmed"):
+            dir_notes.append("partial/cut section")
+        if member.get("reversed"):
+            dir_notes.append("reversed direction")
+        dir_suffix = f" ({', '.join(dir_notes)})" if dir_notes else ""
+
+        gseg = gpxpy.gpx.GPXTrackSegment()
+        ext_origin = ET.Element("trail_origin")
+        ext_origin.text = "original"
+        gseg.extensions.append(ext_origin)
+        for p in pts:
+            gseg.points.append(p)
+        trk.segments.append(gseg)
+        real_seg_count += 1
+
+        p_start = pts[0]
+        p_end = pts[-1]
+        prev_conn = conn_by_leg.get(idx - 1) if idx > 0 else None
+        prev_had_conn = bool(
+            prev_conn and prev_conn.get("status") == "ok" and prev_conn.get("geojson")
+        )
+
+        if idx == 0:
+            gpx.waypoints.append(
+                gpxpy.gpx.GPXWaypoint(
+                    latitude=p_start.latitude,
+                    longitude=p_start.longitude,
+                    elevation=p_start.elevation,
+                    name=f"Start #1: {member['name']}",
+                    symbol="Flag, Green",
+                    description=f"Plan start on real trail '{member['name']}'{dir_suffix}.",
+                )
+            )
+        else:
+            wdesc = (
+                f"End of Connector {idx}->{idx + 1}; entering real trail '{member['name']}'{dir_suffix}."
+                if prev_had_conn
+                else f"Start of real trail #{idx + 1}: '{member['name']}'{dir_suffix}."
+            )
+            gpx.waypoints.append(
+                gpxpy.gpx.GPXWaypoint(
+                    latitude=p_start.latitude,
+                    longitude=p_start.longitude,
+                    elevation=p_start.elevation,
+                    name=f"Trail #{idx + 1} Start: {member['name']}",
+                    symbol="Flag, Blue",
+                    description=wdesc,
+                )
+            )
+
+        if idx < len(trails) - 1:
+            next_member = trails[idx + 1]
+            leg_conn = conn_by_leg.get(idx)
+            cgeo = (leg_conn or {}).get("geojson") if leg_conn else None
+            ccoords = (cgeo or {}).get("coordinates") if isinstance(cgeo, dict) else None
+            if leg_conn and leg_conn.get("status") == "ok" and isinstance(ccoords, list) and len(ccoords) >= 2:
+                gpx.waypoints.append(
+                    gpxpy.gpx.GPXWaypoint(
+                        latitude=p_end.latitude,
+                        longitude=p_end.longitude,
+                        elevation=p_end.elevation,
+                        name=f"Connector {idx + 1}->{idx + 2} Start ({member['name']} -> {next_member['name']})",
+                        symbol="Crossing",
+                        description=(
+                            f"End of real trail '{member['name']}'. "
+                            f"App-derived connecting route to '{next_member['name']}': {leg_conn.get('summary') or ''}."
+                        ),
+                    )
+                )
+                cseg = gpxpy.gpx.GPXTrackSegment()
+                cext = ET.Element("trail_origin")
+                cext.text = "connector"
+                cseg.extensions.append(cext)
+                for cpt in ccoords:
+                    if isinstance(cpt, (list, tuple)) and len(cpt) >= 2:
+                        cele = float(cpt[2]) if len(cpt) >= 3 and cpt[2] is not None else None
+                        cseg.points.append(
+                            gpxpy.gpx.GPXTrackPoint(
+                                latitude=float(cpt[1]),
+                                longitude=float(cpt[0]),
+                                elevation=cele,
+                            )
+                        )
+                if len(cseg.points) >= 2:
+                    trk.segments.append(cseg)
+                    conn_seg_count += 1
+            else:
+                gap_reason = (leg_conn or {}).get("summary") or "Unconnected gap to next trail."
+                gpx.waypoints.append(
+                    gpxpy.gpx.GPXWaypoint(
+                        latitude=p_end.latitude,
+                        longitude=p_end.longitude,
+                        elevation=p_end.elevation,
+                        name=f"Trail #{idx + 1} End: {member['name']}",
+                        symbol="Pin, Red",
+                        description=f"End of real trail '{member['name']}'. {gap_reason}",
+                    )
+                )
+        else:
+            gpx.waypoints.append(
+                gpxpy.gpx.GPXWaypoint(
+                    latitude=p_end.latitude,
+                    longitude=p_end.longitude,
+                    elevation=p_end.elevation,
+                    name=f"Finish: {member['name']}",
+                    symbol="Flag, Red",
+                    description=f"Plan finish at end of real trail '{member['name']}'{dir_suffix}.",
+                )
+            )
+
+    if not trk.segments:
+        raise ValueError("Selected trails had no valid track coordinates to export")
+
+    desc = (
+        f"FindTrails combined plan from trip '{trip['name']}': "
+        f"{real_seg_count} real trail segment(s), {conn_seg_count} auto-derived connector segment(s)."
+    )
+    gpx.description = desc
+    trk.description = desc
+
+    meta = {
+        "real_segments": real_seg_count,
+        "connector_segments": conn_seg_count,
+        "waypoints": len(gpx.waypoints),
+    }
+    return gpx.to_xml().encode("utf-8"), title, meta
+
+
+def save_trip_combined_gpx_to_library(
+    trip_id: int, new_name: str | None = None
+) -> dict[str, Any]:
+    """Build the Super-Set GPX and ingest it into My Trails as a new trail."""
+    from app.geocoder import sanitize_fs_name
+    from app.organizer import ingest_gpx_bytes
+
+    trip = get_trip(trip_id, include_geojson=False)
+    if not trip:
+        raise ValueError("Trip not found")
+
+    requested = sanitize_fs_name(new_name or f"{trip['name']} - Complete Plan", "").strip()
+    if not requested:
+        raise ValueError("Please enter a valid trail name for the combined GPX")
+
+    xml_bytes, clean_title, meta = build_trip_combined_gpx_bytes(trip_id, plan_name=requested)
+    settings = load_settings()
+    rule_act = (trip.get("connector_rules") or {}).get("activity") or "hiking"
+    act_label = {
+        "hiking": "Hiking",
+        "bike": "Mountain Biking",
+        "horse": "Horseback",
+        "ohv": "4WD / OHV",
+        "ski": "Skiing",
+    }.get(rule_act, "Hiking")
+
+    res = ingest_gpx_bytes(
+        data=xml_bytes,
+        original_filename=f"{clean_title}.gpx",
+        source="planned_trip",
+        source_id=None,
+        source_url=None,
+        override_name=clean_title,
+        allow_spatial_duplicate=True,
+        settings=settings,
+        difficulty="",
+        activities=[act_label],
+    )
+    out = res.to_dict()
+    out.update(meta)
+    return out
+
+
+# ---------------------------------------------------------- date-prefix naming & per-member export
 
 def member_display_date(trip: dict[str, Any], member: dict[str, Any]) -> str:
     """ISO date for a member: its own day_date, else trip start (single-day)."""
@@ -447,3 +1444,27 @@ def rename_gpx_course(data: bytes, new_name: str) -> bytes:
     if match:
         return (text[: match.start()] + f"<name>{escaped}</name>" + text[match.end():]).encode("utf-8")
     return data
+
+
+def render_member_export_bytes(
+    trip: dict[str, Any], member: dict[str, Any], raw_bytes: bytes, date_prefix: bool
+) -> bytes:
+    """Produce per-member GPX copy bytes, honoring any loop slice or reversal."""
+    course_name = prefixed_course_name(trip, member) if date_prefix else str(member.get("name") or "Trail")
+    if not member.get("is_trimmed") and not member.get("reversed"):
+        return rename_gpx_course(raw_bytes, course_name) if date_prefix else raw_bytes
+
+    pts = _extract_member_gpx_points(member)
+    if len(pts) < 2:
+        return rename_gpx_course(raw_bytes, course_name) if date_prefix else raw_bytes
+
+    gpx = gpxpy.gpx.GPX()
+    gpx.creator = "FindTrails (Trip Planner)"
+    gpx.name = course_name
+    trk = gpxpy.gpx.GPXTrack(name=course_name)
+    seg = gpxpy.gpx.GPXTrackSegment()
+    for p in pts:
+        seg.points.append(p)
+    trk.segments.append(seg)
+    gpx.tracks.append(trk)
+    return gpx.to_xml().encode("utf-8")
