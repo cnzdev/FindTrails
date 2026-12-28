@@ -154,6 +154,7 @@
           <button class="map-btn" id="btn-projection" title="Toggle 3D Globe / Flat Map">3D Globe</button>
           <button class="map-btn" id="btn-terrain" title="Toggle 3D Mountain Terrain & Tilt">3D Terrain</button>
           <button class="map-btn" id="btn-box-zoom" title="Drag a box on the map to zoom into a region (or hold Shift + Drag anytime)">⬚ Box Zoom</button>
+          <button class="map-btn drone-btn hidden" id="btn-map-drone" type="button" title="3D Satellite Drone Flyover of the selected trail">🚁 Drone Fly</button>
           <button class="map-btn" id="btn-weather" title="Overlay live RainViewer storm radar & Open-Meteo trailhead forecast">🌧 Weather</button>
           <button class="map-btn" id="btn-public-lands" title="Overlay U.S. Public Lands boundaries (BLM, USFS, NPS, State)">🏞 Public Lands</button>
           <button class="map-btn" id="btn-camp-water" title="Show public/free campsites & water sources (springs, drinking water, waterfalls)">⛺ Camp &amp; Water</button>
@@ -271,6 +272,7 @@
                 <button class="map-btn" id="btn-trip-terrain" type="button" aria-pressed="false" title="Toggle 3D Mountain Terrain &amp; Tilt (Right-drag to rotate/tilt)">3D Terrain</button>
                 <button class="map-btn" id="btn-trip-box-zoom" type="button" title="Drag a box on the map to zoom into an area (or hold Shift + Drag anytime)">⬚ Box Zoom</button>
                 <button class="map-btn" id="btn-trip-fit" type="button" title="Fit map to whole plan">⛶ Fit Plan</button>
+                <button class="map-btn drone-btn hidden" id="btn-trip-drone" type="button" title="3D Satellite Drone Flyover of the selected trail or full plan">🚁 Drone Fly</button>
               </div>
               <div class="trip-map-legend" id="trip-map-legend">
                 <span><i class="legend-dot" style="background:#ff6b2b;"></i> Plan Trails</span>
@@ -593,6 +595,7 @@
           <button class="map-btn" id="btn-explore-projection" type="button">3D Globe</button>
           <button class="map-btn" id="btn-explore-terrain" type="button">3D Terrain</button>
           <button class="map-btn" id="btn-explore-box-zoom" type="button" title="Drag a box to zoom into an area">⬚ Box Zoom</button>
+          <button class="map-btn drone-btn hidden" id="btn-explore-drone" type="button" title="3D Satellite Drone Flyover of the selected trail">🚁 Drone Fly</button>
           <button class="map-btn" id="btn-explore-weather" type="button" title="Overlay live storm radar & local forecast">🌧 Weather</button>
           <button class="map-btn" id="btn-explore-public-lands" type="button" title="Overlay U.S. Public Lands boundaries (BLM, USFS, NPS, State)">🏞 Public Lands</button>
           <button class="map-btn" id="btn-explore-camp-water" type="button" title="Show public/free campsites & water sources">⛺ Camp &amp; Water</button>
@@ -1722,6 +1725,25 @@
       <span class="bg-drag-grip" aria-hidden="true">⋮⋮</span>
     </div>
     <div id="bg-activity-list" class="bg-activity-list"></div>
+  </div>
+
+  <!-- 3D SATELLITE DRONE FLYOVER HUD -->
+  <div id="drone-hud" class="drone-hud hidden" role="region" aria-label="Drone flyover controls">
+    <div class="drone-hud-top">
+      <span class="drone-hud-title">🚁 <strong id="drone-hud-name">Trail</strong></span>
+      <span class="drone-hud-phase" id="drone-hud-phase">Preparing 3D…</span>
+      <span class="drone-hud-dist muted small" id="drone-hud-dist"></span>
+      <button type="button" class="btn btn-sm btn-danger-ghost drone-hud-exit" id="btn-drone-exit" title="Stop drone flyover and restore view (Esc)">✕ Exit</button>
+    </div>
+    <div class="drone-hud-controls">
+      <button type="button" class="btn btn-sm btn-primary" id="btn-drone-play" title="Pause or resume flight (Space)">⏸ Pause</button>
+      <div class="btn-group drone-phase-group">
+        <button type="button" class="btn btn-sm" id="btn-drone-overview" title="Jump to Act 1: Wide Overview &amp; Arcs">Overview</button>
+        <button type="button" class="btn btn-sm" id="btn-drone-follow" title="Jump to Act 2: Chase-Cam Trail Follow">Follow</button>
+      </div>
+      <button type="button" class="btn btn-sm" id="btn-drone-speed" title="Cycle flight speed">1×</button>
+      <input type="range" class="drone-hud-scrubber" id="drone-hud-scrubber" min="0" max="1000" value="0" aria-label="Drone flight progress" />
+    </div>
   </div>
 
   <script src="/static/vendor/maplibre/maplibre-gl.js?v=__FT_ASSET_TOKEN__"></script>

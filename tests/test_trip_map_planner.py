@@ -52,3 +52,64 @@ def test_explore_sidebar_three_sections():
     assert ".explore-section-trips" in CSS
     assert ".explore-section-library" in CSS
     assert ".explore-section-other" in CSS
+
+
+def test_drone_flyover_wiring_and_pose_math():
+    import json
+    import shutil
+    import subprocess
+
+    for el_id in (
+        "btn-map-drone",
+        "btn-explore-drone",
+        "btn-trip-drone",
+        "drone-hud",
+        "btn-drone-play",
+        "btn-drone-overview",
+        "btn-drone-follow",
+        "btn-drone-speed",
+        "drone-hud-scrubber",
+        "btn-drone-exit",
+    ):
+        assert f'id="{el_id}"' in HTML
+    assert ".drone-hud" in CSS and ".map-btn.drone-btn" in CSS
+    assert "function startDroneFlight" in JS and "function stopDroneFlight" in JS
+    assert "m.queryTerrainElevation" in JS and "minAglM" in JS
+
+    node = shutil.which("node")
+    if not node:
+        return
+    start = JS.index("/* Pure flight-math helpers")
+    end = JS.index("const _droneState = {")
+    harness = JS[start:end] + """
+const raw = _droneFlattenGeojson({
+  type: "LineString",
+  coordinates: [
+    [-112.000, 33.500, 420],
+    [-111.995, 33.504, 480],
+    [-111.990, 33.508, 560],
+    [-111.984, 33.510, 650],
+  ],
+});
+const path = _droneBuildPath(raw);
+const poses = [0.0, 0.05, 0.18, 0.33, 0.41, 0.50, 0.75, 0.98, 1.0].map((u) => _dronePoseAt(path, u));
+console.log(JSON.stringify({ totalM: path.totalM, nPts: path.pts.length, poses }));
+"""
+    proc = subprocess.run([node, "-e", harness], capture_output=True, text=True, timeout=20, check=False)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    assert out["totalM"] > 1500
+    assert out["nPts"] >= 20
+    phases = [p["phase"] for p in out["poses"]]
+    assert "Overview • Start Arc" in phases
+    assert "Overview • Wide Pan" in phases
+    assert "Overview • End Arc" in phases
+    assert "Returning to Start" in phases
+    assert "Following Trail" in phases
+    assert "Finish Reveal" in phases
+    for p in out["poses"]:
+        assert 10.0 <= p["zoom"] <= 17.0
+        assert 45.0 <= p["pitch"] <= 65.0
+        assert 0.0 <= p["bearing"] < 360.0
+        assert p["minAglM"] >= 90.0
+        assert len(p["center"]) == 2 and p["marker"] is not None
