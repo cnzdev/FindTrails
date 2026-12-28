@@ -366,6 +366,17 @@ def get_trails_by_ids(
     return result
 
 
+def get_trail_by_source(source: str, source_id: str) -> dict[str, Any] | None:
+    """Most recent trail saved from a provenance key (e.g. a trip plan)."""
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT * FROM trails WHERE source = ? AND source_id = ? "
+            "ORDER BY id DESC LIMIT 1",
+            (source, source_id),
+        ).fetchone()
+        return _row_to_dict(row, include_geojson=False) if row else None
+
+
 def get_existing_source_ids(source: str) -> set[str]:
     with get_db() as conn:
         rows = conn.execute(

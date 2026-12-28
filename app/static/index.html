@@ -358,7 +358,8 @@
               <div class="trip-combined-totals small" id="trip-combined-totals"></div>
               <div class="trip-superset-controls">
                 <input type="text" id="trip-superset-name" maxlength="120" aria-label="Combined plan GPX name" placeholder="Combined GPX name..." />
-                <button class="btn btn-sm" id="btn-trip-save-gpx" type="button" title="Save all ordered trails + generated connectors + boundary markers as one GPX in My Trails">💾 Save Single GPX</button>
+                <button class="btn btn-sm" id="btn-trip-save-gpx" type="button" title="Save all ordered trails + generated connectors + boundary markers as one GPX in My Trails; re-saving updates the same combined trail (.bak kept)">💾 Save Single GPX</button>
+                <button class="btn btn-sm" id="btn-trip-save-gpx-as" type="button" title="Save the combined plan as a separate new trail in My Trails">Save As New</button>
                 <button class="btn btn-sm btn-primary" id="btn-trip-save-open-editor" type="button" title="Save as one combined GPX and open immediately in the 2D/3D GPX Editor to fine-tune">✏ Save &amp; Open in Editor</button>
               </div>
             </div>
@@ -1249,16 +1250,17 @@
 
       <div class="editor-save-bar">
         <div class="field field-grow" style="min-width:240px;">
-          <label for="editor-new-name">New Trail Name (must differ from original filename)</label>
+          <label for="editor-new-name">Trail Name (Save overwrites this trail; Save As needs a different name)</label>
           <input type="text" id="editor-new-name" placeholder="Enter a new trail name..." />
           <div class="small" id="editor-name-warn" style="color:#fca5a5; display:none;">
-            Cannot use the same filename as the original downloaded trail.
+            Save As cannot use the same filename as the original trail — use Save to overwrite it.
           </div>
         </div>
         <label class="small muted editor-enrich-label" for="ed-enrich-elevation">
           <input type="checkbox" id="ed-enrich-elevation" checked /> Enrich elevation on save
         </label>
-        <button class="btn btn-primary" id="btn-ed-save" type="button">💾 Save as New GPX</button>
+        <button class="btn btn-primary" id="btn-ed-save" type="button" title="Overwrite this trail in My Trails (previous version kept as .bak)">💾 Save</button>
+        <button class="btn" id="btn-ed-save-as" type="button" title="Save edits as a separate new trail in My Trails">Save As New GPX</button>
       </div>
     </div>
   </div>

@@ -9332,6 +9332,32 @@ function renderEditorGeometry(opts) {
     });
     editorWptMarkers.push(m);
   });
+
+  // Per-segment start/end markers following the *trimmed* geometry, so
+  // each constituent trail/connector in a combined plan keeps its own
+  // labeled endpoints while merging/trimming (waypoint pins alone stay
+  // at their pre-trim spots).
+  const _trimmedSegs = getTrimmedEditorSegments();
+  const _trimmedOrigins = getTrimmedOrigins();
+  _trimmedSegs.forEach((seg, sIdx) => {
+    if (!seg || seg.length < 2) return;
+    const origin = _trimmedOrigins[sIdx] || "original";
+    const kind = origin === "connector" ? "Connector" : "Trail";
+    const ends = [
+      { pt: seg[0], cls: "start", text: `▶ ${kind} ${sIdx + 1} start` },
+      { pt: seg[seg.length - 1], cls: "end", text: `■ ${kind} ${sIdx + 1} end` },
+    ];
+    for (const e of ends) {
+      const el = document.createElement("div");
+      el.className = `ed-seg-endpoint ${origin === "connector" ? "connector" : e.cls}`;
+      el.textContent = e.text;
+      el.title = `${e.text} (${origin} segment)`;
+      const m = new maplibregl.Marker({ element: el, draggable: false, offset: [0, e.cls === "start" ? -14 : 14] })
+        .setLngLat([e.pt.lon, e.pt.lat])
+        .addTo(editorMap);
+      editorWptMarkers.push(m);
+    }
+  });
 }
 
 function _positionEditorWaypointPopover(wIdx) {
@@ -9486,11 +9512,15 @@ function validateEditorNewName() {
   const input = document.getElementById("editor-new-name");
   const warn = document.getElementById("editor-name-warn");
   const saveBtn = document.getElementById("btn-ed-save");
+  const saveAsBtn = document.getElementById("btn-ed-save-as");
   const val = input.value.trim().toLowerCase();
   const origStem = (editorOriginal?.original_filename || "").replace(/\.gpx$/i, "").trim().toLowerCase();
   const conflict = !val || val === origStem || `${val}.gpx` === (editorOriginal?.original_filename || "").toLowerCase();
   warn.style.display = val && conflict ? "block" : "none";
-  saveBtn.disabled = conflict;
+  // Save overwrites this trail (same name is fine); only Save As
+  // requires a name that differs from the original filename.
+  if (saveBtn) saveBtn.disabled = !editorOriginal;
+  if (saveAsBtn) saveAsBtn.disabled = conflict;
 }
 
 let editorFreehandDrawing = false;
@@ -10220,11 +10250,11 @@ window.openGpxEditor = async (trailId) => {
     closeEditorWaypointPopover();
 
     document.getElementById("editor-subtitle").textContent =
-      `Source: ${data.original_filename} (${data.country} / ${data.state})${data.gpx_date ? ` • 📅 ${data.gpx_date}` : ""} — original file is protected` +
+      `Source: ${data.original_filename} (${data.country} / ${data.state})${data.gpx_date ? ` • 📅 ${data.gpx_date}` : ""} — Save overwrites it (.bak kept), Save As makes a copy` +
       (data.downsample_notice ? ` • ⚠ ${data.downsample_notice}` : "") +
       ((data.dropped_data_warnings || []).length
         ? ` • ⚠ ${data.dropped_data_warnings.join("; ")}` : "");
-    document.getElementById("editor-new-name").value = `${data.name} (Edited)`;
+    document.getElementById("editor-new-name").value = data.name;
     syncEditorTrimSliders({ reset: true });
     _updateEditorUndoButtons();
     validateEditorNewName();
@@ -10709,7 +10739,28 @@ document.getElementById("btn-ed-reset").addEventListener("click", () => {
   toast("Reset edits to original");
 });
 
-document.getElementById("btn-ed-save").addEventListener("click", async () => {
+function _syncPlanMarkerWaypoints() {
+  // Combined-plan boundary markers (Start #1 / Trail #n Start|End /
+  // Connector a->b Start / Finish) must follow trimming/merging:
+  // snap each to the nearest trimmed segment endpoint before saving.
+  const planMarker = /^(Start #\d+|Trail #\d+ (Start|End)|Connector \d+->\d+ Start|Finish):?/;
+  const ends = [];
+  for (const seg of getTrimmedEditorSegments()) {
+    if (seg.length >= 2) ends.push(seg[0], seg[seg.length - 1]);
+  }
+  if (!ends.length) return;
+  for (const wp of editorWaypoints) {
+    if (!planMarker.test(wp.name || "")) continue;
+    let best = null, bestD = Infinity;
+    for (const pt of ends) {
+      const d = Math.hypot(pt.lat - wp.lat, pt.lon - wp.lon);
+      if (d < bestD) { bestD = d; best = pt; }
+    }
+    if (best && bestD < 0.05) { wp.lat = best.lat; wp.lon = best.lon; wp.ele = best.ele ?? wp.ele; }
+  }
+}
+
+async function _saveEditorTrail(mode) {
   if (!editorOriginal) return;
   const newName = document.getElementById("editor-new-name").value.trim();
   if (editorDraftSeg.length === 1) {
@@ -10733,7 +10784,11 @@ document.getElementById("btn-ed-save").addEventListener("click", async () => {
       return; // cancel: nothing mutated
     }
   }
-  const btn = document.getElementById("btn-ed-save");
+  if (mode === "overwrite" &&
+      !confirm(`Save changes over "${editorOriginal.name}" in My Trails? ` +
+        "The previous version is kept as a .bak file.")) return;
+  _syncPlanMarkerWaypoints();
+  const btn = document.getElementById(mode === "overwrite" ? "btn-ed-save" : "btn-ed-save-as");
   if (!_setBtnBusy(btn, true,
     document.getElementById("ed-enrich-elevation")?.checked
       ? "Saving & Enriching…" : "Saving…")) return;
@@ -10753,18 +10808,28 @@ document.getElementById("btn-ed-save").addEventListener("click", async () => {
             ? editorOriginal.segment_track_indexes
             : undefined,
         enrich_elevation: document.getElementById("ed-enrich-elevation")?.checked ?? true,
+        mode,
       }),
     });
     const eleMissing = Number(res.elevation_missing || 0);
     if (eleMissing > 0 || res.warning) {
       const detail = res.warning ||
         `${eleMissing} point(s) still missing elevation after enrichment.`;
-      toast(`Saved new GPX: ${res.message} — Warning: ${detail}`, "warn");
+      toast(`${mode === "overwrite" ? "Saved" : "Saved new GPX"}: ${res.message} — Warning: ${detail}`, "warn");
     } else {
-      toast(`Saved new GPX: ${res.message}`);
+      toast(`${mode === "overwrite" ? "Saved" : "Saved new GPX"}: ${res.message}`);
     }
     _editorCleanSnapshot = _editorSnapshot();
-    closeEditorModal();
+    if (mode === "overwrite") {
+      // Stay in the editor improving the same plan; identity updated.
+      if (res.trail?.name) {
+        editorOriginal.name = res.trail.name;
+        document.getElementById("editor-new-name").value = res.trail.name;
+      }
+      validateEditorNewName();
+    } else {
+      closeEditorModal();
+    }
     refreshLibrary();
   } catch (err) {
     toast(`Save failed: ${err.message}`, "err");
@@ -10772,7 +10837,9 @@ document.getElementById("btn-ed-save").addEventListener("click", async () => {
     _setBtnBusy(btn, false);
     validateEditorNewName();
   }
-});
+}
+document.getElementById("btn-ed-save").addEventListener("click", () => _saveEditorTrail("overwrite"));
+document.getElementById("btn-ed-save-as").addEventListener("click", () => _saveEditorTrail("as_new"));
 
 /* ==================== DEVICE TRAILS SYNC MODAL ==================== */
 let deviceScannedTrails = [];
@@ -14345,6 +14412,22 @@ function _ensureTripMap() {
 
     tripsState.map.addSource("trip-endpoints", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     tripsState.map.addLayer({
+      id: "trip-endpoints-label", type: "symbol", source: "trip-endpoints",
+      layout: {
+        "text-field": ["get", "label"],
+        "text-font": ["Noto Sans Regular"],
+        "text-size": 11,
+        "text-offset": [0, -1.1],
+        "text-anchor": "bottom",
+        "text-allow-overlap": true,
+      },
+      paint: {
+        "text-color": "#ffffff",
+        "text-halo-color": "#0f1419",
+        "text-halo-width": 1.6,
+      },
+    });
+    tripsState.map.addLayer({
       id: "trip-endpoints-layer", type: "circle", source: "trip-endpoints",
       paint: {
         "circle-radius": 5,
@@ -14490,14 +14573,14 @@ function renderTripMap(fit = true) {
       endpointFeatures.push({
         type: "Feature",
         geometry: { type: "Point", coordinates: [m.effective_start_lon, m.effective_start_lat] },
-        properties: { color: "#4ade80", label: `Start #${idx + 1}` },
+        properties: { color: "#4ade80", label: `▶ Start #${idx + 1}: ${m.name}` },
       });
     }
     if (m.effective_end_lat != null && m.effective_end_lon != null) {
       endpointFeatures.push({
         type: "Feature",
         geometry: { type: "Point", coordinates: [m.effective_end_lon, m.effective_end_lat] },
-        properties: { color: "#f87171", label: `End #${idx + 1}` },
+        properties: { color: "#f87171", label: `■ End #${idx + 1}: ${m.name}` },
       });
     }
   });
@@ -15410,9 +15493,15 @@ function _renderTripConnectorPanel(trip) {
   }
 
   const saveBtn = document.getElementById("btn-trip-save-gpx");
+  const saveAsBtn = document.getElementById("btn-trip-save-gpx-as");
   const saveEdBtn = document.getElementById("btn-trip-save-open-editor");
   if (saveBtn) saveBtn.disabled = tripsState.saveCombinedBusy;
+  if (saveAsBtn) saveAsBtn.disabled = tripsState.saveCombinedBusy;
   if (saveEdBtn) saveEdBtn.disabled = tripsState.saveCombinedBusy;
+  if (saveBtn && trip.combined_saved_trail) {
+    saveBtn.textContent = "💾 Save (Update)";
+    saveBtn.title = `Update "${trip.combined_saved_trail.name}" in My Trails (previous version kept as .bak)`;
+  }
 }
 
 function _renderTripReversalBanner() {
@@ -15496,7 +15585,7 @@ async function _executeGenerateTripConnectors(reversalsToApply = null) {
   }
 }
 
-async function saveTripCombinedGpx({ openInEditor = false } = {}) {
+async function saveTripCombinedGpx({ openInEditor = false, mode = "update" } = {}) {
   const trip = tripsState.current;
   if (!trip || !(trip.trails || []).length || tripsState.saveCombinedBusy) return;
   const nameEl = document.getElementById("trip-superset-name");
@@ -15507,11 +15596,14 @@ async function saveTripCombinedGpx({ openInEditor = false } = {}) {
     const res = await api(`/api/trips/${trip.id}/save-combined-gpx`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ new_name: newName }),
+      body: JSON.stringify({ new_name: newName, mode }),
     });
+    if (res.trail?.id && tripsState.current) {
+      tripsState.current.combined_saved_trail = { id: res.trail.id, name: res.trail.name };
+    }
     await refreshLibrary();
     toast(
-      `Saved "${res.trail?.name || newName}" to My Trails (${res.real_segments} trail + ${res.connector_segments} connector segs, ${res.waypoints} markers)`
+      `${res.save_mode === "updated" ? "Updated" : "Saved"} "${res.trail?.name || newName}" in My Trails (${res.real_segments} trail + ${res.connector_segments} connector segs, ${res.waypoints} markers)`
     );
     if (openInEditor && res.trail?.id) {
       window.openGpxEditor(Number(res.trail.id));
@@ -15643,7 +15735,8 @@ document.getElementById("btn-trip-clear-connectors")?.addEventListener("click", 
     toast("Cleared generated connectors");
   } catch (err) { toast(err.message, "err"); }
 });
-document.getElementById("btn-trip-save-gpx")?.addEventListener("click", () => saveTripCombinedGpx({ openInEditor: false }));
+document.getElementById("btn-trip-save-gpx")?.addEventListener("click", () => saveTripCombinedGpx({ openInEditor: false, mode: "update" }));
+document.getElementById("btn-trip-save-gpx-as")?.addEventListener("click", () => saveTripCombinedGpx({ openInEditor: false, mode: "as_new" }));
 document.getElementById("btn-trip-save-open-editor")?.addEventListener("click", () => saveTripCombinedGpx({ openInEditor: true }));
 
 document.querySelector('.tab-btn[data-tab="trips"]')?.addEventListener("click", () => {

@@ -29,6 +29,7 @@ from app.database import (
     get_db,
     get_discovered_trail_by_key,
     get_existing_source_keys_for,
+    get_trail_by_source,
     list_trails_in_bbox,
     query_discovered_in_bbox,
 )
@@ -417,6 +418,10 @@ def get_trip(trip_id: int, include_geojson: bool = False) -> dict[str, Any] | No
     trip["connector_elevation_gain_m"] = round(conn_gain_sum, 1)
     trip["combined_distance_km"] = round(eff_dist_sum + conn_dist_sum, 3)
     trip["combined_elevation_gain_m"] = round(eff_gain_sum + conn_gain_sum, 1)
+    saved = get_trail_by_source("planned_trip", f"trip:{trip_id}")
+    trip["combined_saved_trail"] = (
+        {"id": saved["id"], "name": saved["name"]} if saved else None
+    )
     return trip
 
 
@@ -1339,11 +1344,17 @@ def build_trip_combined_gpx_bytes(
 
 
 def save_trip_combined_gpx_to_library(
-    trip_id: int, new_name: str | None = None
+    trip_id: int, new_name: str | None = None, mode: str = "update"
 ) -> dict[str, Any]:
-    """Build the Super-Set GPX and ingest it into My Trails as a new trail."""
+    """Build the Super-Set GPX and save it to My Trails.
+
+    mode="update" (Save): overwrite the combined trail previously saved
+    from this trip (provenance source_id ``trip:<id>``) in place, with
+    a .bak of the prior version; first save creates it.
+    mode="as_new" (Save As): always create a separate library trail.
+    """
     from app.geocoder import sanitize_fs_name
-    from app.organizer import ingest_gpx_bytes
+    from app.organizer import ingest_gpx_bytes, replace_trail_gpx_bytes
 
     trip = get_trip(trip_id, include_geojson=False)
     if not trip:
@@ -1364,11 +1375,23 @@ def save_trip_combined_gpx_to_library(
         "ski": "Skiing",
     }.get(rule_act, "Hiking")
 
+    existing = (
+        get_trail_by_source("planned_trip", f"trip:{trip_id}")
+        if mode == "update" else None
+    )
+    if existing:
+        res = replace_trail_gpx_bytes(
+            int(existing["id"]), xml_bytes, override_name=clean_title
+        )
+        out = res.to_dict()
+        out.update(meta)
+        out["save_mode"] = "updated"
+        return out
     res = ingest_gpx_bytes(
         data=xml_bytes,
         original_filename=f"{clean_title}.gpx",
         source="planned_trip",
-        source_id=None,
+        source_id=f"trip:{trip_id}",
         source_url=None,
         override_name=clean_title,
         allow_spatial_duplicate=True,
@@ -1378,6 +1401,7 @@ def save_trip_combined_gpx_to_library(
     )
     out = res.to_dict()
     out.update(meta)
+    out["save_mode"] = "created"
     return out
 
 

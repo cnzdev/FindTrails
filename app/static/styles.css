@@ -545,6 +545,19 @@ input:focus, select:focus {
   cursor: grabbing;
 }
 
+.ed-seg-endpoint {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1.5px solid #fff;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.ed-seg-endpoint.start { background: #22c55e; color: #052e12; }
+.ed-seg-endpoint.end { background: #ef4444; color: #fff; }
+.ed-seg-endpoint.connector { background: #c084fc; color: #2e1065; }
+
 .ed-wpt-marker {
   background: #f59e0b;
   color: #0f1419;
