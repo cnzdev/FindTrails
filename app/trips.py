@@ -23,7 +23,7 @@ import gpxpy
 import gpxpy.gpx
 
 from app.config import load_settings
-from app.connector import ConnectorRules, compute_connector, suggest_trail_reversals
+from app.connector import ConnectorRules, compute_connector, search_corridor_bounds, suggest_trail_reversals
 from app.database import (
     _parse_activities,
     get_db,
@@ -408,6 +408,12 @@ def get_trip(trip_id: int, include_geojson: bool = False) -> dict[str, Any] | No
                 cd["geojson"] = None
         else:
             cd.pop("geojson", None)
+        _sc = {k: cd.pop(f"search_{k}", None) for k in
+               ("south", "north", "west", "east", "cell_m", "rows", "cols")}
+        cd["search_corridor"] = (
+            _sc if all(_sc[k] is not None for k in ("south", "north", "west", "east"))
+            else None
+        )
         if cd.get("status") == "ok":
             conn_dist_sum += float(cd.get("distance_km") or 0.0)
             conn_gain_sum += float(cd.get("elevation_gain_m") or 0.0)
@@ -1046,6 +1052,31 @@ def clear_trip_connectors(trip_id: int) -> dict[str, Any] | None:
     return get_trip(trip_id, include_geojson=True)
 
 
+def preview_trip_corridors(
+    trip_id: int, rules_override: dict[str, Any] | None = None
+) -> list[dict[str, Any]] | None:
+    """Per-leg real search corridors, without solving (for the map outline).
+
+    Uses the same ``search_corridor_bounds`` the solver uses, so the area
+    outlined while generating is exactly the area that will be searched.
+    Legs with no search (direct junction / over cap) get ``corridor: None``.
+    """
+    trip = get_trip(trip_id, include_geojson=True)
+    if not trip:
+        return None
+    rules = ConnectorRules.from_dict(
+        rules_override if rules_override is not None else trip.get("connector_rules")
+    )
+    trails = trip["trails"]
+    out: list[dict[str, Any]] = []
+    for i in range(len(trails) - 1):
+        a, b = trails[i], trails[i + 1]
+        start = (float(a["effective_end_lat"]), float(a["effective_end_lon"]))
+        end = (float(b["effective_start_lat"]), float(b["effective_start_lon"]))
+        out.append({"leg_index": i, "corridor": search_corridor_bounds(start, end, rules)})
+    return out
+
+
 async def generate_trip_connectors(
     trip_id: int, rules_override: dict[str, Any] | None = None
 ) -> dict[str, Any] | None:
@@ -1087,8 +1118,10 @@ async def generate_trip_connectors(
                 INSERT INTO trip_connectors (
                     trip_id, leg_index, from_trail_id, to_trail_id, status,
                     distance_km, elevation_gain_m, elevation_loss_m, max_grade_pct,
-                    on_network_pct, summary, warnings_json, geojson, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    on_network_pct, summary, warnings_json, geojson,
+                    search_south, search_north, search_west, search_east,
+                    search_cell_m, search_rows, search_cols, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     trip_id,
@@ -1104,6 +1137,13 @@ async def generate_trip_connectors(
                     res.summary,
                     json.dumps(res.warnings),
                     json.dumps(geo, separators=(",", ":")) if geo else "",
+                    (res.search_corridor or {}).get("south"),
+                    (res.search_corridor or {}).get("north"),
+                    (res.search_corridor or {}).get("west"),
+                    (res.search_corridor or {}).get("east"),
+                    (res.search_corridor or {}).get("cell_m"),
+                    (res.search_corridor or {}).get("rows"),
+                    (res.search_corridor or {}).get("cols"),
                     now,
                 ),
             )

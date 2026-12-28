@@ -13956,6 +13956,7 @@ const tripsState = {
   cutSession: null, // { trailId, name, coordinates, cumulativeKm, cutIdx, isTrimmed }
   reversalProposals: null, // proposals awaiting user acknowledgement
   connectorBusy: false,
+  activeCorridors: [], // [{leg_index, corridor}] outlined while generating
   saveCombinedBusy: false,
 };
 const TRIP_DAY_COLORS = ["#ff6b2b", "#38bdf8", "#4ade80", "#f472b6", "#facc15", "#a78bfa", "#2dd4bf", "#fb923c"];
@@ -14370,6 +14371,46 @@ function _ensureTripMap() {
       encoding: "terrarium",
       attribution: "Elevation: Terrarium / AWS Terrain Tiles",
     });
+    // Real connector search corridor (one outline per leg, no chunks):
+    // Explore scan-tile style while searching, faint searched-area after.
+    tripsState.map.addSource("trip-corridors", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+    tripsState.map.addLayer({
+      id: "trip-corridors-fill", filter: ["==", ["geometry-type"], "Polygon"], type: "fill", source: "trip-corridors",
+      paint: {
+        "fill-color": "#facc15",
+        "fill-opacity": ["case", ["==", ["get", "active"], 1], 0.11, 0.04],
+      },
+    });
+    tripsState.map.addLayer({
+      id: "trip-corridors-casing", filter: ["==", ["geometry-type"], "Polygon"], type: "line", source: "trip-corridors",
+      paint: {
+        "line-color": "#0b1116", "line-width": 4.0,
+        "line-opacity": ["case", ["==", ["get", "active"], 1], 0.65, 0.35],
+      },
+    });
+    tripsState.map.addLayer({
+      id: "trip-corridors-outline", filter: ["==", ["geometry-type"], "Polygon"], type: "line", source: "trip-corridors",
+      paint: {
+        "line-color": "#facc15", "line-width": 2.4,
+        "line-opacity": ["case", ["==", ["get", "active"], 1], 0.95, 0.45],
+        "line-dasharray": [2, 2],
+      },
+    });
+    tripsState.map.addLayer({
+      id: "trip-corridors-label", type: "symbol", source: "trip-corridors", filter: ["==", ["geometry-type"], "Point"],
+      layout: {
+        "text-field": ["get", "label"],
+        "text-font": ["Noto Sans Regular"], "text-size": 11,
+        "text-anchor": "top-left", "text-offset": [0.4, 0.4],
+        "text-allow-overlap": true,
+      },
+      paint: {
+        "text-color": "#fde68a",
+        "text-halo-color": "#0b1116", "text-halo-width": 1.6,
+        "text-opacity": ["case", ["==", ["get", "active"], 1], 1.0, 0.75],
+      },
+    });
+
     tripsState.map.addSource("trip-candidates", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     tripsState.map.addLayer({
       id: "trip-candidates-layer", type: "line", source: "trip-candidates",
@@ -14523,6 +14564,76 @@ function _ensureTripMap() {
   });
 }
 
+
+let tripCorridorAntsTimer = null;
+let tripCorridorAntsStep = 0;
+function _syncTripCorridorAnts() {
+  const active = (tripsState.activeCorridors || []).length > 0;
+  if (active && tripsState.map && tripsState.mapLoaded && !prefersReducedMotion()) {
+    if (!tripCorridorAntsTimer) {
+      tripCorridorAntsTimer = setInterval(() => {
+        if (!tripsState.map || !tripsState.mapLoaded || !(tripsState.activeCorridors || []).length) {
+          clearInterval(tripCorridorAntsTimer);
+          tripCorridorAntsTimer = null;
+          return;
+        }
+        tripCorridorAntsStep = (tripCorridorAntsStep + 1) % EXPLORE_ANTS_FRAMES.length;
+        try {
+          tripsState.map.setPaintProperty(
+            "trip-corridors-outline", "line-dasharray",
+            EXPLORE_ANTS_FRAMES[tripCorridorAntsStep]
+          );
+        } catch {}
+      }, 110);
+    }
+  } else if (tripCorridorAntsTimer) {
+    clearInterval(tripCorridorAntsTimer);
+    tripCorridorAntsTimer = null;
+    try { tripsState.map?.setPaintProperty("trip-corridors-outline", "line-dasharray", [2, 2]); } catch {}
+  }
+}
+
+function _tripCorridorFeatures(trip) {
+  // While generating: the corridors about to be searched (all legs solve
+  // concurrently, so all outlines are active together -- no fake sequence).
+  // After: each connector's persisted searched corridor, faint.
+  const show = document.getElementById("trip-show-corridors")?.checked !== false;
+  if (!show) return [];
+  const active = tripsState.activeCorridors || [];
+  const rows = active.length
+    ? active.map((r) => ({ leg_index: r.leg_index, corridor: r.corridor, active: 1 }))
+    : (trip.connectors || []).map((c) => ({
+        leg_index: c.leg_index, corridor: c.search_corridor, active: 0,
+      }));
+  const features = [];
+  for (const r of rows.filter((x) => x.corridor)) {
+    const c = r.corridor;
+    const leg = Number(r.leg_index) + 1;
+    const props = {
+      leg_index: r.leg_index,
+      active: r.active,
+      label: r.active
+        ? `🔎 Searching corridor ${leg}→${leg + 1}`
+        : `Searched corridor ${leg}→${leg + 1}`,
+    };
+    features.push({
+      type: "Feature", properties: props,
+      geometry: {
+        type: "Polygon",
+        coordinates: [[
+          [c.west, c.south], [c.east, c.south], [c.east, c.north],
+          [c.west, c.north], [c.west, c.south],
+        ]],
+      },
+    });
+    features.push({
+      type: "Feature", properties: props,
+      geometry: { type: "Point", coordinates: [c.west, c.north] },
+    });
+  }
+  return features;
+}
+
 function renderTripMap(fit = true) {
   const trip = tripsState.current;
   const wrapEl = document.getElementById("trip-map-wrap");
@@ -14549,6 +14660,9 @@ function renderTripMap(fit = true) {
         }))
     : [];
   tripsState.map.getSource("trip-candidates")?.setData({ type: "FeatureCollection", features: ghostFeatures });
+  const corridorFeatures = _tripCorridorFeatures(trip);
+  tripsState.map.getSource("trip-corridors")?.setData({ type: "FeatureCollection", features: corridorFeatures });
+  _syncTripCorridorAnts();
 
   const groups = _tripDayGroups(trip);
   const colorByTrail = new Map();
@@ -14617,6 +14731,10 @@ function renderTripMap(fit = true) {
       for (const pt of c.geometry.coordinates || []) {
         if (Array.isArray(pt) && pt.length >= 2) bounds.extend([pt[0], pt[1]]);
       }
+    }
+    for (const f of corridorFeatures) {
+      if (f.properties.active !== 1 || f.geometry.type !== "Polygon") continue;
+      for (const pt of f.geometry.coordinates[0]) bounds.extend(pt);
     }
     if (bounds.isEmpty() && trip.area_bbox) {
       bounds.extend([trip.area_bbox.west, trip.area_bbox.south]);
@@ -15563,6 +15681,15 @@ async function _executeGenerateTripConnectors(reversalsToApply = null) {
       });
     }
     const rules = _collectConnectorRulesFromUI();
+    try {
+      const prev = await api(`/api/trips/${trip.id}/connectors/corridors`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rules }),
+      });
+      tripsState.activeCorridors = (prev.corridors || []).filter((r) => r.corridor);
+      renderTripMap(true); // outline + fit the real search corridor(s)
+    } catch { tripsState.activeCorridors = []; }
     const res = await api(`/api/trips/${trip.id}/connectors/generate`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -15581,7 +15708,11 @@ async function _executeGenerateTripConnectors(reversalsToApply = null) {
     toast(`Connector routing failed: ${err.message}`, "err");
   } finally {
     tripsState.connectorBusy = false;
-    if (tripsState.current) _renderTripConnectorPanel(tripsState.current);
+    tripsState.activeCorridors = [];
+    if (tripsState.current) {
+      _renderTripConnectorPanel(tripsState.current);
+      renderTripMap(false); // faint searched-corridor outline remains
+    }
   }
 }
 
@@ -15712,6 +15843,7 @@ document.getElementById("btn-trip-area-close")?.addEventListener("click", () => 
 document.getElementById("trip-area-search")?.addEventListener("input", renderTripAreaPanel);
 document.getElementById("trip-area-hide-added")?.addEventListener("change", renderTripAreaPanel);
 document.getElementById("trip-area-show-ghosts")?.addEventListener("change", () => renderTripMap(false));
+document.getElementById("trip-show-corridors")?.addEventListener("change", () => renderTripMap(false));
 
 document.getElementById("trip-rule-activity")?.addEventListener("change", (e) => {
   const act = e.target.value;

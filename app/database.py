@@ -238,11 +238,31 @@ def init_db() -> None:
                 summary TEXT NOT NULL DEFAULT '',
                 warnings_json TEXT NOT NULL DEFAULT '[]',
                 geojson TEXT NOT NULL DEFAULT '',
+                search_south REAL,
+                search_north REAL,
+                search_west REAL,
+                search_east REAL,
+                search_cell_m REAL,
+                search_rows INTEGER,
+                search_cols INTEGER,
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (trip_id, leg_index)
             )
             """
         )
+        tc_cols = {r["name"] for r in conn.execute("PRAGMA table_info(trip_connectors)").fetchall()}
+        for col_name, col_ddl in (
+            ("search_south", "REAL"),
+            ("search_north", "REAL"),
+            ("search_west", "REAL"),
+            ("search_east", "REAL"),
+            ("search_cell_m", "REAL"),
+            ("search_rows", "INTEGER"),
+            ("search_cols", "INTEGER"),
+        ):
+            if col_name not in tc_cols:
+                conn.execute(f"ALTER TABLE trip_connectors ADD COLUMN {col_name} {col_ddl}")
+
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS gpx_health (

@@ -202,6 +202,9 @@ class ConnectorResult:
     on_network_pct: float = 0.0
     summary: str = ""
     warnings: list[str] = field(default_factory=list)
+    # Actual padded search-corridor bounds/grid the A* searched, or None
+    # when no search ran (direct junction / over distance cap).
+    search_corridor: dict[str, Any] | None = None
 
     def to_geojson(self) -> dict[str, Any] | None:
         if len(self.coordinates) < 2:
@@ -1178,6 +1181,51 @@ def _describe_blockers(
     return "No feasible connector within rules: " + "; ".join(reasons) + "."
 
 
+def search_corridor_bounds(
+    start: tuple[float, float],
+    end: tuple[float, float],
+    rules: ConnectorRules,
+) -> dict[str, Any] | None:
+    """The real corridor the connector search runs in, or None if no search.
+
+    Single source of truth for the padded bounding box + grid resolution:
+    the solver, the async data loaders, and the UI outline all use this, so
+    the outlined area is exactly the area searched. Returns None for a
+    direct trailhead junction (<=30 m) or a gap over the distance cap,
+    where no corridor search happens.
+    """
+    rules = rules.normalized()
+    s_lat, s_lon = float(start[0]), float(start[1])
+    e_lat, e_lon = float(end[0]), float(end[1])
+    direct_m = haversine_m(s_lat, s_lon, e_lat, e_lon)
+    if direct_m <= 30.0 or direct_m > rules.max_distance_miles * MILES_TO_M:
+        return None
+    # Padded corridor bounding box gives lateral room to contour around
+    # peaks or reach bridges.
+    mid_lat = 0.5 * (s_lat + e_lat)
+    pad_m = max(650.0, min(4200.0, direct_m * 0.42))
+    pad_lat = pad_m / 111132.92
+    pad_lon = pad_m / max(1000.0, 111319.49 * math.cos(math.radians(mid_lat)))
+    south = max(-85.0, min(s_lat, e_lat) - pad_lat)
+    north = min(85.0, max(s_lat, e_lat) + pad_lat)
+    west = min(s_lon, e_lon) - pad_lon
+    east = max(s_lon, e_lon) + pad_lon
+    span_y = (north - south) * 111132.92
+    span_x = (east - west) * max(1000.0, 111319.49 * math.cos(math.radians(mid_lat)))
+    cell_m = max(14.0, min(55.0, math.sqrt((span_y * span_x) / 90000.0)))
+    rows = max(8, int(math.ceil(max(cell_m * 4, span_y) / cell_m)) + 1)
+    cols = max(8, int(math.ceil(max(cell_m * 4, span_x) / cell_m)) + 1)
+    return {
+        "south": round(south, 6),
+        "north": round(north, 6),
+        "west": round(west, 6),
+        "east": round(east, 6),
+        "cell_m": round(cell_m, 1),
+        "rows": rows,
+        "cols": cols,
+    }
+
+
 def solve_connector_on_data(
     start: tuple[float, float],
     end: tuple[float, float],
@@ -1230,22 +1278,13 @@ def solve_connector_on_data(
             warnings=warnings,
         )
 
-    # Padded corridor bounding box gives lateral room to contour around peaks or reach bridges
-    mid_lat = 0.5 * (s_lat + e_lat)
-    pad_m = max(650.0, min(4200.0, direct_m * 0.42))
-    pad_lat = pad_m / 111132.92
-    pad_lon = pad_m / max(1000.0, 111319.49 * math.cos(math.radians(mid_lat)))
-
-    south = max(-85.0, min(s_lat, e_lat) - pad_lat)
-    north = min(85.0, max(s_lat, e_lat) + pad_lat)
-    west = min(s_lon, e_lon) - pad_lon
-    east = max(s_lon, e_lon) + pad_lon
-
-    span_y = (north - south) * 111132.92
-    span_x = (east - west) * max(1000.0, 111319.49 * math.cos(math.radians(mid_lat)))
-    cell_m = max(14.0, min(55.0, math.sqrt((span_y * span_x) / 90000.0)))
-
-    grid = _CorridorGrid(south, north, west, east, cell_m)
+    corridor = search_corridor_bounds(start, end, rules)
+    assert corridor is not None  # direct/cap cases returned above
+    grid = _CorridorGrid(
+        corridor["south"], corridor["north"], corridor["west"], corridor["east"],
+        corridor["cell_m"],
+    )
+    corridor["rows"], corridor["cols"] = grid.rows, grid.cols
 
     # Populate 3D DEM elevations
     missing_dem = 0
@@ -1280,6 +1319,7 @@ def solve_connector_on_data(
             status="blocked",
             summary=_describe_blockers(blockers, rules, min_rej_grade),
             warnings=warnings,
+            search_corridor=corridor,
         )
 
     def _measure_gain(p: list[int]) -> float:
@@ -1344,6 +1384,7 @@ def solve_connector_on_data(
                 f"+{round(rules.max_elevation_gain_m)} m (+{round(rules.max_elevation_gain_m * 3.28084)} ft) limit."
             ),
             warnings=warnings,
+            search_corridor=corridor,
         )
 
     on_net_pct = round((net_m / dist_m * 100.0) if dist_m > 0 else 100.0, 1)
@@ -1370,6 +1411,7 @@ def solve_connector_on_data(
         on_network_pct=on_net_pct,
         summary=summary,
         warnings=warnings,
+        search_corridor=corridor,
     )
 
 
@@ -1506,18 +1548,11 @@ async def compute_connector(
     if direct_m > rules.max_distance_miles * MILES_TO_M or direct_m <= 30.0:
         return solve_connector_on_data(start, end, rules)
 
-    mid_lat = 0.5 * (s_lat + e_lat)
-    pad_m = max(650.0, min(4200.0, direct_m * 0.42))
-    pad_lat = pad_m / 111132.92
-    pad_lon = pad_m / max(1000.0, 111319.49 * math.cos(math.radians(mid_lat)))
-    south = max(-85.0, min(s_lat, e_lat) - pad_lat)
-    north = min(85.0, max(s_lat, e_lat) + pad_lat)
-    west = min(s_lon, e_lon) - pad_lon
-    east = max(s_lon, e_lon) + pad_lon
-
-    span_y = (north - south) * 111132.92
-    span_x = (east - west) * max(1000.0, 111319.49 * math.cos(math.radians(mid_lat)))
-    cell_m = max(14.0, min(55.0, math.sqrt((span_y * span_x) / 90000.0)))
+    corridor = search_corridor_bounds(start, end, rules)
+    assert corridor is not None  # direct/cap cases returned above
+    south, north = corridor["south"], corridor["north"]
+    west, east = corridor["west"], corridor["east"]
+    cell_m = corridor["cell_m"]
 
     warnings: list[str] = []
 

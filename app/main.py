@@ -3567,6 +3567,18 @@ def api_apply_trip_reversals(
     return {"trip": _format_trip_response(trip)}
 
 
+@app.post("/api/trips/{trip_id}/connectors/corridors")
+def api_preview_trip_corridors(
+    trip_id: int, req: TripConnectorGenerateRequest
+) -> dict[str, Any]:
+    from app.trips import preview_trip_corridors
+
+    corridors = preview_trip_corridors(trip_id, rules_override=req.rules)
+    if corridors is None:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return {"corridors": corridors}
+
+
 @app.post("/api/trips/{trip_id}/connectors/generate")
 async def api_generate_trip_connectors(
     trip_id: int, req: TripConnectorGenerateRequest
