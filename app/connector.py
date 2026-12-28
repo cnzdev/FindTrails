@@ -739,26 +739,37 @@ def _parse_maxspeed_mph(raw: Any) -> float | None:
     s = str(raw or "").strip().lower()
     if not s:
         return None
-    parts = s.split()
+    if s in ("walk", "walking", "living_street"):
+        return 5.0
+    digits = []
+    dot_seen = False
+    for ch in s:
+        if ch.isdigit():
+            digits.append(ch)
+        elif ch == "." and not dot_seen and digits:
+            dot_seen = True
+            digits.append(ch)
+        elif digits:
+            break
+    if not digits:
+        return None
     try:
-        val = float(parts[0])
+        val = float("".join(digits))
     except ValueError:
         return None
-    if "km" in s or "kph" in s:
-        return val * 0.621371
     if "mph" in s:
         return val
-    # Bare number in OSM defaults to km/h; convert conservatively.
+    # OSM default unit (and explicit km/h / kph) is km/h worldwide.
     return val * 0.621371
 
 
 def _way_surface_kind(tags: dict[str, Any]) -> int:
-    """Classify an OSM way into dirt trail, calm park road/parking link, or city street/sidewalk."""
+    """Classify an OSM way into dirt trail, calm park/pedestrian link, or city street/sidewalk."""
     if _way_is_dirt_trail(tags):
         return SURFACE_TRAIL
     hw = str(tags.get("highway") or "").strip().lower()
     svc = str(tags.get("service") or "").strip().lower()
-    if hw == "living_street":
+    if hw in ("living_street", "pedestrian"):
         return SURFACE_PARK_LINK
     if hw == "service" and svc == "parking_aisle":
         return SURFACE_PARK_LINK
