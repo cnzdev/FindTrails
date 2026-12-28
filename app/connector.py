@@ -34,6 +34,11 @@ MILES_TO_M = 1609.344
 M_TO_MILES = 1.0 / MILES_TO_M
 
 # Barrier codes (0 = passable)
+SURFACE_OFFTRAIL = 0
+SURFACE_TRAIL = 1
+SURFACE_PARK_LINK = 2  # calm footways, parking aisles, low-speed (<= 20 mph) park roads
+SURFACE_ROAD = 3       # city / suburban streets and higher-speed roads
+
 BARRIER_NONE = 0
 BARRIER_WATER_BODY = 1
 BARRIER_WATERWAY = 2
@@ -211,10 +216,10 @@ CONNECTOR_PROFILES: dict[str, dict[str, Any]] = {
                     "offnetwork_mult": 10.0, "network_mult": 0.7, "trail_mult": 1.0,
                     "paved_mult": 1.0, "tobler_pow": 1.0,
                     "descent_scale": 0.0, "min_h_mult": 0.09},
-    "least_paved": {"label": "Prefer trails", "climb_scale": 0.35, "surface_compress": 0.0,
-                    "offnetwork_mult": 4.5, "network_mult": 1.0, "trail_mult": 0.55,
-                    "paved_mult": 4.2, "tobler_pow": 0.65,
-                    "descent_scale": 0.0, "min_h_mult": 0.075},
+    "least_paved": {"label": "Prefer trails", "climb_scale": 0.55, "surface_compress": 0.0,
+                    "offnetwork_mult": 4.5, "network_mult": 1.0, "trail_mult": 0.72,
+                    "park_link_mult": 0.65, "paved_mult": 2.4, "tobler_pow": 0.80,
+                    "descent_scale": 0.0, "min_h_mult": 0.095},
 }
 PROFILE_ORDER = tuple(CONNECTOR_PROFILES)
 
@@ -541,7 +546,7 @@ class _CorridorGrid:
         self.cost_mult = array("f", [1.0]) * size
         self.barrier = bytearray(size)
         self.is_network = bytearray(size)
-        self.is_trail = bytearray(size)
+        self.surface_kind = bytearray(size)
         self.trail_ref = array("i", [-1]) * size
         self.trail_catalog: list[dict[str, Any]] = []
         self._trail_by_key: dict[tuple[str, Any], int] = {}
@@ -728,6 +733,39 @@ def _way_is_dirt_trail(tags: dict[str, Any]) -> bool:
     if hw in ("footway", "cycleway", "steps") and surf in _UNPAVED_SURFACES:
         return True
     return False
+
+
+def _parse_maxspeed_mph(raw: Any) -> float | None:
+    s = str(raw or "").strip().lower()
+    if not s:
+        return None
+    parts = s.split()
+    try:
+        val = float(parts[0])
+    except ValueError:
+        return None
+    if "km" in s or "kph" in s:
+        return val * 0.621371
+    if "mph" in s:
+        return val
+    # Bare number in OSM defaults to km/h; convert conservatively.
+    return val * 0.621371
+
+
+def _way_surface_kind(tags: dict[str, Any]) -> int:
+    """Classify an OSM way into dirt trail, calm park road/parking link, or city street/sidewalk."""
+    if _way_is_dirt_trail(tags):
+        return SURFACE_TRAIL
+    hw = str(tags.get("highway") or "").strip().lower()
+    svc = str(tags.get("service") or "").strip().lower()
+    if hw == "living_street":
+        return SURFACE_PARK_LINK
+    if hw == "service" and svc == "parking_aisle":
+        return SURFACE_PARK_LINK
+    mph = _parse_maxspeed_mph(tags.get("maxspeed"))
+    if hw in ("residential", "unclassified", "service") and mph is not None and mph <= 20.0:
+        return SURFACE_PARK_LINK
+    return SURFACE_ROAD
 
 
 def _is_grade_separated(tags: dict[str, Any]) -> bool:
@@ -1240,14 +1278,14 @@ def _rasterize_vectors(
                             BARRIER_STREAM,
                             BARRIER_MAJOR_ROAD,
                         ),
-                        is_trail=True,
+                        surface_kind=SURFACE_TRAIL,
                     )
                     if tr >= 0:
                         _mark_trail_ref(grid, idx, tr)
 
                 _burn_polyline(grid, poly, four_connected=False, fn=_burn_cached)
 
-    grade_separated_ways: list[tuple[list[tuple[float, float]], float, int, bool]] = []
+    grade_separated_ways: list[tuple[list[tuple[float, float]], float, int, int]] = []
     ford_ways: list[list[tuple[float, float]]] = []
     major_road_intersections: list[tuple[float, float]] = []
 
@@ -1255,7 +1293,7 @@ def _rasterize_vectors(
         legal, mult = _way_legal_and_cost(tags, rules)
         if not legal:
             continue
-        osm_is_trail = _way_is_dirt_trail(tags)
+        osm_surf = _way_surface_kind(tags)
         osm_trail_name = _extract_osm_trail_name(tags)
         osm_tref = (
             _register_named_trail(grid, name=osm_trail_name, kind="osm", points=pts)
@@ -1264,7 +1302,7 @@ def _rasterize_vectors(
         )
         is_ford = str(tags.get("ford") or "").lower() not in ("", "no", "false")
         if _is_grade_separated(tags):
-            grade_separated_ways.append((pts, mult, osm_tref, osm_is_trail))
+            grade_separated_ways.append((pts, mult, osm_tref, osm_surf))
         elif is_ford and rules.water_crossing == "allow_fords":
             ford_ways.append(pts)
         else:
@@ -1286,9 +1324,9 @@ def _rasterize_vectors(
                 m: float = mult,
                 cv: tuple[int, ...] = carve,
                 tr: int = osm_tref,
-                it: bool = osm_is_trail,
+                sk: int = osm_surf,
             ) -> None:
-                _mark_network(grid, idx, m, carve_barriers=cv, is_trail=it)
+                _mark_network(grid, idx, m, carve_barriers=cv, surface_kind=sk)
                 if tr >= 0:
                     _mark_trail_ref(grid, idx, tr)
 
@@ -1310,9 +1348,9 @@ def _rasterize_vectors(
         BARRIER_PRIVATE,
         BARRIER_CLIFF_WALL,
     )
-    for pts, mult, osm_tref, osm_is_trail in grade_separated_ways:
+    for pts, mult, osm_tref, osm_surf in grade_separated_ways:
         def _burn_bridge(
-            idx: int, m: float = mult, tr: int = osm_tref, it: bool = osm_is_trail
+            idx: int, m: float = mult, tr: int = osm_tref, sk: int = osm_surf
         ) -> None:
             _mark_network(
                 grid,
@@ -1320,7 +1358,7 @@ def _rasterize_vectors(
                 min(m, 0.22),
                 carve_barriers=carvable_bridge,
                 clear_neighbors=True,
-                is_trail=it,
+                surface_kind=sk,
             )
             if tr >= 0:
                 _mark_trail_ref(grid, idx, tr)
@@ -1379,7 +1417,7 @@ def _mark_network(
     mult: float,
     carve_barriers: tuple[int, ...],
     clear_neighbors: bool = False,
-    is_trail: bool = False,
+    surface_kind: int = SURFACE_ROAD,
 ) -> None:
     b = grid.barrier[idx]
     if b != BARRIER_NONE:
@@ -1387,8 +1425,10 @@ def _mark_network(
             return
         grid.barrier[idx] = BARRIER_NONE
     grid.is_network[idx] = 1
-    if is_trail:
-        grid.is_trail[idx] = 1
+    cur_sk = grid.surface_kind[idx]
+    # Prefer lower-numbered (more trail-like) surface class on overlapping cells: TRAIL < PARK_LINK < ROAD.
+    if cur_sk == SURFACE_OFFTRAIL or surface_kind < cur_sk:
+        grid.surface_kind[idx] = surface_kind
     if mult < grid.cost_mult[idx]:
         grid.cost_mult[idx] = mult
 
@@ -1401,8 +1441,9 @@ def _mark_network(
                 if grid.barrier[nidx] in carve_barriers:
                     grid.barrier[nidx] = BARRIER_NONE
                     grid.is_network[nidx] = 1
-                    if is_trail:
-                        grid.is_trail[nidx] = 1
+                    ncur = grid.surface_kind[nidx]
+                    if ncur == SURFACE_OFFTRAIL or surface_kind < ncur:
+                        grid.surface_kind[nidx] = surface_kind
                     if mult < grid.cost_mult[nidx]:
                         grid.cost_mult[nidx] = mult
 
@@ -1465,9 +1506,10 @@ def _astar_solve(
     ele = grid.ele
     barrier = grid.barrier
     is_net = grid.is_network
-    is_trail = grid.is_trail
+    surf_kind = grid.surface_kind
     cmult = grid.cost_mult
     trail_mult = float(prof.get("trail_mult", 1.0))
+    park_link_mult = float(prof.get("park_link_mult", 1.0))
     paved_mult = float(prof.get("paved_mult", 1.0))
 
     # Ensure exact endpoints aren't blocked by 1-cell trailhead fence/stream rounding,
@@ -1589,7 +1631,13 @@ def _astar_solve(
                 eff_cmult = eff_cmult * (1.0 - k) + k
             if vnet:
                 eff_cmult *= float(prof["network_mult"])
-                eff_cmult *= trail_mult if is_trail[v] else paved_mult
+                sk = surf_kind[v]
+                if sk == SURFACE_TRAIL:
+                    eff_cmult *= trail_mult
+                elif sk == SURFACE_PARK_LINK:
+                    eff_cmult *= park_link_mult
+                else:
+                    eff_cmult *= paved_mult
             else:
                 eff_cmult *= float(prof["offnetwork_mult"])
             step_cost = step_d * tobler * eff_cmult
@@ -1762,7 +1810,7 @@ def _result_from_path(grid, raw_path, start, end, rules, warnings, corridor, pro
         elif i == len(smoothed) - 1: lat, lon = e_lat, e_lon
         else: lat, lon = grid.rc_to_latlon(r, c)
         pts.append((lat, lon, float(grid.ele[cidx]), bool(grid.is_network[cidx])))
-        trail_flags.append(bool(grid.is_trail[cidx]))
+        trail_flags.append(grid.surface_kind[cidx] == SURFACE_TRAIL)
     for i, (lat, lon, ele, is_net) in enumerate(pts):
         coords.append([round(lon, 6), round(lat, 6), round(ele, 1)])
         if i > 0:

@@ -231,11 +231,11 @@ def test_frontend_variant_colors_chips_legend():
     # Selecting a variant must send JSON Content-Type so FastAPI parses TripConnectorSelectRequest.
     sel_fn = JS.split("async function _selectConnectorVariant", 1)[1].split("async function ", 1)[0]
     assert '"Content-Type": "application/json"' in sel_fn
-    # Variant list order: Most mapped first, Balanced second, rest by % mapped descending.
+    # Variant list order: Most mapped first, Prefer trails second, Balanced third, rest by % mapped descending.
     assert "function _sortConnectorVariants" in JS
     assert "_sortConnectorVariants(" in JS
     assert "on_network_pct" in JS.split("function _sortConnectorVariants", 1)[1].split("}", 1)[0]
-    assert HTML.index("Most mapped") < HTML.index("Balanced")
+    assert HTML.index("Most mapped") < HTML.index("Prefer trails") < HTML.index("Balanced")
     # Named trail links & one-click real trail swap UI.
     assert "_connectorUsedTrailsHtml" in JS
     assert "focus-connector-trail" in JS

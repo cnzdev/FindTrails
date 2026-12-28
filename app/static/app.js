@@ -14301,15 +14301,20 @@ const TRIP_DAY_COLORS = ["#ff6b2b", "#38bdf8", "#4ade80", "#f472b6", "#facc15", 
 // alongside (never color-alone). Balanced keeps the purple connector identity.
 const CONNECTOR_PROFILE_META = {
   most_mapped: { label: "Most mapped", color: "#fbbf24" },
-  balanced: { label: "Balanced", color: "#c084fc" },
   least_paved: { label: "Prefer trails", color: "#2dd4bf" },
+  balanced: { label: "Balanced", color: "#c084fc" },
   least_climb: { label: "Least climb", color: "#4ade80" },
   shortest: { label: "Shortest", color: "#38bdf8" },
 };
 
 function _sortConnectorVariants(variants) {
   return [...(variants || [])].sort((a, b) => {
-    const rank = (v) => (v.profile === "most_mapped" ? 0 : v.profile === "balanced" ? 1 : 2);
+    const rank = (v) => (
+      v.profile === "most_mapped" ? 0
+        : v.profile === "least_paved" ? 1
+          : v.profile === "balanced" ? 2
+            : 3
+    );
     const ra = rank(a);
     const rb = rank(b);
     if (ra !== rb) return ra - rb;
