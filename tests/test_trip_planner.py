@@ -11,7 +11,6 @@ import gpxpy
 import pytest
 from fastapi.testclient import TestClient
 
-import app.connector as connector_mod
 import app.database as database
 import app.gpx_health as gpx_health
 import app.organizer as organizer
