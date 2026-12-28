@@ -73,7 +73,9 @@ def test_drone_flyover_wiring_and_pose_math():
     ):
         assert f'id="{el_id}"' in HTML
     assert ".drone-hud" in CSS and ".map-btn.drone-btn" in CSS
+    assert ".drone-active .maplibregl-popup" in CSS
     assert "function startDroneFlight" in JS and "function stopDroneFlight" in JS
+    assert "drone-active" in JS and "smoothedCenter" in JS
     assert "m.queryTerrainElevation" in JS and "minAglM" in JS
 
     node = shutil.which("node")
@@ -93,13 +95,39 @@ const raw = _droneFlattenGeojson({
 });
 const path = _droneBuildPath(raw);
 const poses = [0.0, 0.05, 0.18, 0.33, 0.41, 0.50, 0.75, 0.98, 1.0].map((u) => _dronePoseAt(path, u));
-console.log(JSON.stringify({ totalM: path.totalM, nPts: path.pts.length, poses }));
+
+// Build a zig-zagging trail (northward + alternating +/-18m lateral wiggles every ~22m)
+// to verify the Gaussian wiggle filter damps camera jitter while keeping start/end pinned.
+const zigCoords = [];
+for (let i = 0; i <= 80; i++) {
+  const lat = 33.500 + i * 0.0002;
+  const wiggle = (i === 0 || i === 80) ? 0 : (i % 2 === 0 ? 0.00018 : -0.00018);
+  zigCoords.push([-112.000 + wiggle, lat, 500 + i * 2]);
+}
+const zigPath = _droneBuildPath(_droneFlattenGeojson({ type: "LineString", coordinates: zigCoords }));
+const midSlice = (arr) => arr.slice(Math.floor(arr.length * 0.15), Math.floor(arr.length * 0.85));
+const lateralRms = (arr) => {
+  const s = midSlice(arr);
+  return Math.sqrt(s.reduce((acc, p) => acc + Math.pow(p.lon - (-112.000), 2), 0) / s.length);
+};
+console.log(JSON.stringify({
+  totalM: path.totalM,
+  nPts: path.pts.length,
+  poses,
+  rawZigRms: lateralRms(zigPath.pts),
+  camZigRms: lateralRms(zigPath.camPts),
+  startPinned: zigPath.camPts[0].lon === zigPath.pts[0].lon && zigPath.camPts[0].lat === zigPath.pts[0].lat,
+  endPinned: zigPath.camPts[zigPath.camPts.length - 1].lon === zigPath.pts[zigPath.pts.length - 1].lon,
+}));
 """
     proc = subprocess.run([node, "-e", harness], capture_output=True, text=True, timeout=20, check=False)
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
     assert out["totalM"] > 1500
     assert out["nPts"] >= 20
+    assert out["startPinned"] and out["endPinned"]
+    # Gaussian wiggle filter should damp rapid 18m zig-zags by >75% on camera guide path.
+    assert out["camZigRms"] < out["rawZigRms"] * 0.25
     phases = [p["phase"] for p in out["poses"]]
     assert "Overview • Start Arc" in phases
     assert "Overview • Wide Pan" in phases

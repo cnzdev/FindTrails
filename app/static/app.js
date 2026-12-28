@@ -18956,6 +18956,46 @@ function _droneBuildPath(rawPts) {
     cumM.push(targetD);
   }
 
+  // Build a zero-phase Gaussian-smoothed camera guide path ("wiggle filter").
+  // Keeps exact GPX coords in `pts` for the moving hiker/rider dot, while
+  // damping 5-40 m GPX zigzags/chatter so the drone camera & heading glide
+  // smoothly around real bends without over-smoothing or phase lag.
+  const camStepM = totalRawM / Math.max(1, nSteps);
+  const baseSigmaM = Math.max(35, Math.min(95, totalRawM * 0.025));
+  const camPts = pts.map((p, i) => {
+    if (i === 0 || i === pts.length - 1 || pts.length < 5) {
+      return { lon: p.lon, lat: p.lat, ele: p.ele };
+    }
+    const edgeDist = Math.min(cumM[i], totalRawM - cumM[i]);
+    const edgeFrac = Math.min(1, edgeDist / Math.max(1, baseSigmaM * 2.2));
+    const sigmaM = baseSigmaM * (0.15 + 0.85 * edgeFrac);
+    const halfSpan = Math.max(1, Math.ceil((sigmaM * 2.6) / Math.max(1, camStepM)));
+    const j0 = Math.max(0, i - halfSpan);
+    const j1 = Math.min(pts.length - 1, i + halfSpan);
+    const invTwoSigSq = 1 / Math.max(1, 2 * sigmaM * sigmaM);
+    let wSum = 0;
+    let lonSum = 0;
+    let latSum = 0;
+    let eleSum = 0;
+    let eleW = 0;
+    for (let j = j0; j <= j1; j++) {
+      const dd = cumM[j] - cumM[i];
+      const w = Math.exp(-(dd * dd) * invTwoSigSq);
+      wSum += w;
+      lonSum += pts[j].lon * w;
+      latSum += pts[j].lat * w;
+      if (pts[j].ele != null) {
+        eleSum += pts[j].ele * w;
+        eleW += w;
+      }
+    }
+    return {
+      lon: lonSum / wSum,
+      lat: latSum / wSum,
+      ele: eleW > 0 ? eleSum / eleW : p.ele,
+    };
+  });
+
   let minLon = Infinity, maxLon = -Infinity, minLat = Infinity, maxLat = -Infinity;
   for (const p of pts) {
     if (p.lon < minLon) minLon = p.lon;
@@ -18963,21 +19003,22 @@ function _droneBuildPath(rawPts) {
     if (p.lat < minLat) minLat = p.lat;
     if (p.lat > maxLat) maxLat = p.lat;
   }
-  const macroBearing = _droneBearingDeg(pts[0].lat, pts[0].lon, pts[pts.length - 1].lat, pts[pts.length - 1].lon);
+  const macroBearing = _droneBearingDeg(camPts[0].lat, camPts[0].lon, camPts[camPts.length - 1].lat, camPts[camPts.length - 1].lon);
   const startHeading = _droneBearingDeg(
-    pts[0].lat,
-    pts[0].lon,
-    pts[Math.min(pts.length - 1, Math.max(2, Math.round(pts.length * 0.08)))].lat,
-    pts[Math.min(pts.length - 1, Math.max(2, Math.round(pts.length * 0.08)))].lon
+    camPts[0].lat,
+    camPts[0].lon,
+    camPts[Math.min(camPts.length - 1, Math.max(2, Math.round(camPts.length * 0.08)))].lat,
+    camPts[Math.min(camPts.length - 1, Math.max(2, Math.round(camPts.length * 0.08)))].lon
   );
   const endHeading = _droneBearingDeg(
-    pts[Math.max(0, pts.length - 1 - Math.max(2, Math.round(pts.length * 0.08)))].lat,
-    pts[Math.max(0, pts.length - 1 - Math.max(2, Math.round(pts.length * 0.08)))].lon,
-    pts[pts.length - 1].lat,
-    pts[pts.length - 1].lon
+    camPts[Math.max(0, camPts.length - 1 - Math.max(2, Math.round(camPts.length * 0.08)))].lat,
+    camPts[Math.max(0, camPts.length - 1 - Math.max(2, Math.round(camPts.length * 0.08)))].lon,
+    camPts[camPts.length - 1].lat,
+    camPts[camPts.length - 1].lon
   );
   return {
     pts,
+    camPts,
     cumM,
     totalM: totalRawM,
     bounds: [[minLon, minLat], [maxLon, maxLat]],
@@ -18987,15 +19028,14 @@ function _droneBuildPath(rawPts) {
   };
 }
 
-function _droneSamplePath(path, distM) {
-  const { pts, cumM, totalM } = path;
+function _droneSamplePoints(arr, totalM, distM) {
   const d = Math.max(0, Math.min(totalM, distM));
-  const idxF = (d / totalM) * (pts.length - 1);
-  const i0 = Math.max(0, Math.min(pts.length - 2, Math.floor(idxF)));
+  const idxF = (d / totalM) * (arr.length - 1);
+  const i0 = Math.max(0, Math.min(arr.length - 2, Math.floor(idxF)));
   const i1 = i0 + 1;
   const frac = Math.max(0, Math.min(1, idxF - i0));
-  const a = pts[i0];
-  const b = pts[i1];
+  const a = arr[i0];
+  const b = arr[i1];
   return {
     lon: a.lon + (b.lon - a.lon) * frac,
     lat: a.lat + (b.lat - a.lat) * frac,
@@ -19004,9 +19044,17 @@ function _droneSamplePath(path, distM) {
   };
 }
 
+function _droneSamplePath(path, distM) {
+  return _droneSamplePoints(path.pts, path.totalM, distM);
+}
+
+function _droneSampleCamPath(path, distM) {
+  return _droneSamplePoints(path.camPts || path.pts, path.totalM, distM);
+}
+
 function _droneSmoothedHeading(path, distM, windowM) {
-  const pBack = _droneSamplePath(path, Math.max(0, distM - windowM * 0.25));
-  const pFwd = _droneSamplePath(path, Math.min(path.totalM, distM + windowM));
+  const pBack = _droneSampleCamPath(path, Math.max(0, distM - windowM * 0.35));
+  const pFwd = _droneSampleCamPath(path, Math.min(path.totalM, distM + windowM * 0.85));
   if (_droneHaversineM(pBack.lat, pBack.lon, pFwd.lat, pFwd.lon) < 3) {
     return path.endHeading;
   }
@@ -19032,12 +19080,12 @@ function _dronePoseAt(path, u) {
   const endArcFrom = overviewSideBearing;
   const endArcTo = _droneNormAngle(endArcFrom + 105);
 
-  const chaseStartTarget = _droneSamplePath(path, Math.min(totalM, Math.max(95, Math.min(175, totalM * 0.08))));
+  const chaseStartTarget = _droneSampleCamPath(path, Math.min(totalM, Math.max(95, Math.min(175, totalM * 0.08))));
   const chaseStartBearing = _droneSmoothedHeading(path, 0, Math.max(130, Math.min(280, totalM * 0.10)));
 
   if (u <= 0.10) {
     const t = _droneEaseInOut(u / 0.10);
-    const p = _droneSamplePath(path, startFocusD * t);
+    const p = _droneSampleCamPath(path, startFocusD * t);
     return {
       phase: "Overview • Start Arc",
       act: "overview",
@@ -19053,22 +19101,23 @@ function _dronePoseAt(path, u) {
   if (u <= 0.28) {
     const t = _droneEaseInOut((u - 0.10) / 0.18);
     const d = startFocusD + (endFocusD - startFocusD) * t;
-    const p = _droneSamplePath(path, d);
+    const camP = _droneSampleCamPath(path, d);
+    const dotP = _droneSamplePath(path, d);
     return {
       phase: "Overview • Wide Pan",
       act: "overview",
-      center: [p.lon, p.lat],
+      center: [camP.lon, camP.lat],
       zoom: overviewZoom,
       pitch: 54,
       bearing: overviewSideBearing,
-      marker: p,
+      marker: dotP,
       trailDistM: d,
       minAglM: 150,
     };
   }
   if (u <= 0.38) {
     const t = _droneEaseInOut((u - 0.28) / 0.10);
-    const p = _droneSamplePath(path, endFocusD);
+    const p = _droneSampleCamPath(path, endFocusD);
     return {
       phase: "Overview • End Arc",
       act: "overview",
@@ -19083,7 +19132,7 @@ function _dronePoseAt(path, u) {
   }
   if (u <= 0.44) {
     const t = _droneEaseInOut((u - 0.38) / 0.06);
-    const pEnd = _droneSamplePath(path, endFocusD);
+    const pEnd = _droneSampleCamPath(path, endFocusD);
     const lon = pEnd.lon + (chaseStartTarget.lon - pEnd.lon) * t;
     const lat = pEnd.lat + (chaseStartTarget.lat - pEnd.lat) * t;
     // Slight altitude arch mid-swoop so return over ridges feels effortless.
@@ -19105,7 +19154,7 @@ function _dronePoseAt(path, u) {
     const d = t * totalM;
     const dot = _droneSamplePath(path, d);
     const lookAheadM = Math.max(95, Math.min(180, totalM * 0.07));
-    const lookPt = _droneSamplePath(path, Math.min(totalM, d + lookAheadM));
+    const lookPt = _droneSampleCamPath(path, Math.min(totalM, d + lookAheadM));
     const winM = Math.max(130, Math.min(280, totalM * 0.10));
     const hdg = _droneSmoothedHeading(path, d, winM);
     return {
@@ -19122,10 +19171,11 @@ function _dronePoseAt(path, u) {
   }
   const t = _droneEaseInOut((u - 0.96) / 0.04);
   const endPt = _droneSamplePath(path, totalM);
+  const endCam = _droneSampleCamPath(path, totalM);
   return {
     phase: "Finish Reveal",
     act: "follow",
-    center: [endPt.lon, endPt.lat],
+    center: [endCam.lon, endCam.lat],
     zoom: chaseZoom - 0.7 * t,
     pitch: 60 - 6 * t,
     bearing: _droneNormAngle(path.endHeading + 24 * t),
@@ -19148,6 +19198,7 @@ const _droneState = {
   totalDurS: 48,
   rafId: 0,
   lastTs: 0,
+  smoothedCenter: null,
   smoothedBearing: null,
   safeZoomBack: 0,
   safePitchDrop: 0,
@@ -19288,21 +19339,40 @@ function _applyDroneFrame(u, dtS) {
   if (!m || !path) return;
   const pose = _dronePoseAt(path, u);
 
-  // Smooth bearing angular velocity during Chase-Cam so tight switchbacks glide like a gimbal.
+  // Frame-rate-independent gimbal damping on camera center and bearing so residual
+  // GPX wiggles glide cleanly while still tracking real bends & higher playback speeds.
+  let center = pose.center;
   let bearing = pose.bearing;
-  if (pose.act === "follow" && _droneState.smoothedBearing != null && dtS > 0 && dtS < 0.5) {
-    const diff = _droneAngleDiff(_droneState.smoothedBearing, bearing);
-    const maxStep = Math.max(24, 34 * _droneState.speed) * dtS;
-    const clamped = Math.max(-maxStep, Math.min(maxStep, diff));
-    bearing = _droneNormAngle(_droneState.smoothedBearing + clamped);
+  const speedScale = Math.max(0.75, Math.min(2.2, Math.sqrt(_droneState.speed)));
+  if (dtS > 0 && dtS < 0.5) {
+    if (_droneState.smoothedCenter) {
+      const centerTau = (pose.act === "follow" ? 0.34 : 0.22) / speedScale;
+      const cAlpha = 1 - Math.exp(-dtS / centerTau);
+      center = [
+        _droneState.smoothedCenter[0] + (pose.center[0] - _droneState.smoothedCenter[0]) * cAlpha,
+        _droneState.smoothedCenter[1] + (pose.center[1] - _droneState.smoothedCenter[1]) * cAlpha,
+      ];
+    }
+    if (_droneState.smoothedBearing != null) {
+      const diff = _droneAngleDiff(_droneState.smoothedBearing, bearing);
+      const bearingTau = (pose.act === "follow" ? 0.85 : 0.35) / speedScale;
+      const bAlpha = 1 - Math.exp(-dtS / bearingTau);
+      let step = diff * bAlpha;
+      if (pose.act === "follow") {
+        const maxStep = Math.max(24, 34 * _droneState.speed) * dtS;
+        step = Math.max(-maxStep, Math.min(maxStep, step));
+      }
+      bearing = _droneNormAngle(_droneState.smoothedBearing + step);
+    }
   }
+  _droneState.smoothedCenter = center;
   _droneState.smoothedBearing = bearing;
 
   const applyPose = () => {
     const effZoom = Math.max(10.5, pose.zoom - _droneState.safeZoomBack);
     const effPitch = Math.max(28, pose.pitch - _droneState.safePitchDrop);
     m.jumpTo({
-      center: pose.center,
+      center,
       zoom: effZoom,
       pitch: effPitch,
       bearing,
@@ -19319,12 +19389,12 @@ function _applyDroneFrame(u, dtS) {
         const camAlt = t.getCameraAltitude();
         const gCam = m.queryTerrainElevation([camLL.lng, camLL.lat]);
         const gMid = m.queryTerrainElevation([
-          0.5 * (camLL.lng + pose.center[0]),
-          0.5 * (camLL.lat + pose.center[1]),
+          0.5 * (camLL.lng + center[0]),
+          0.5 * (camLL.lat + center[1]),
         ]);
         const gQtr = m.queryTerrainElevation([
-          0.75 * camLL.lng + 0.25 * pose.center[0],
-          0.75 * camLL.lat + 0.25 * pose.center[1],
+          0.75 * camLL.lng + 0.25 * center[0],
+          0.75 * camLL.lat + 0.25 * center[1],
         ]);
         const samples = [gCam, gMid, gQtr].filter((v) => v != null && Number.isFinite(v));
         if (samples.length) {
@@ -19333,17 +19403,21 @@ function _applyDroneFrame(u, dtS) {
           const minRequired = maxGround + pose.minAglM;
           if (camAlt < minRequired) {
             const deficit = minRequired - camAlt;
-            // Fast upward avoidance so ridges never clip; zoom out & soften pitch immediately.
             const needPitch = Math.min(28, (deficit / 160) * 18);
             const needZoom = Math.min(2.2, Math.log2(1 + deficit / Math.max(120, pose.minAglM)) * 1.15);
-            _droneState.safePitchDrop = Math.min(28, Math.max(_droneState.safePitchDrop, needPitch));
-            _droneState.safeZoomBack = Math.min(2.2, Math.max(_droneState.safeZoomBack, needZoom));
+            // Instant clamp if dangerously close to terrain; otherwise smooth upward lift.
+            const urgent = camAlt < maxGround + 30 || !(dtS > 0 && dtS < 0.5);
+            const liftAlpha = urgent ? 1 : 1 - Math.exp(-dtS / 0.22);
+            const targetPitch = Math.min(28, Math.max(_droneState.safePitchDrop, needPitch));
+            const targetZoom = Math.min(2.2, Math.max(_droneState.safeZoomBack, needZoom));
+            _droneState.safePitchDrop += (targetPitch - _droneState.safePitchDrop) * liftAlpha;
+            _droneState.safeZoomBack += (targetZoom - _droneState.safeZoomBack) * liftAlpha;
             applyPose();
           } else {
             // Smoothly relax safety lift when back over open valleys.
-            const relax = Math.min(0.08, Math.max(0.015, dtS * 1.4));
-            _droneState.safePitchDrop = Math.max(0, _droneState.safePitchDrop * (1 - relax) - 0.05);
-            _droneState.safeZoomBack = Math.max(0, _droneState.safeZoomBack * (1 - relax) - 0.004);
+            const relax = dtS > 0 && dtS < 0.5 ? 1 - Math.exp(-dtS / 1.4) : 0.04;
+            _droneState.safePitchDrop = Math.max(0, _droneState.safePitchDrop * (1 - relax) - 0.02);
+            _droneState.safeZoomBack = Math.max(0, _droneState.safeZoomBack * (1 - relax) - 0.002);
           }
         }
       }
@@ -19544,6 +19618,7 @@ function stopDroneFlight({ restoreCamera = true } = {}) {
   const saved = _droneState.saved;
   if (m) {
     m._droneFlightActive = false;
+    m.getContainer?.()?.classList.remove("drone-active");
     if (_droneState.pauseHandler) {
       m.off("mousedown", _droneState.pauseHandler);
       m.off("touchstart", _droneState.pauseHandler);
@@ -19559,6 +19634,7 @@ function stopDroneFlight({ restoreCamera = true } = {}) {
   _droneState.path = null;
   _droneState.saved = null;
   _droneState.pauseHandler = null;
+  _droneState.smoothedCenter = null;
   _droneState.smoothedBearing = null;
   _droneState.safeZoomBack = 0;
   _droneState.safePitchDrop = 0;
@@ -19588,6 +19664,7 @@ async function startDroneFlight({ mode, map, name, rawCoords }) {
 
   const saved = _switchMapForDrone(mode, map);
   map._droneFlightActive = true;
+  map.getContainer?.()?.classList.add("drone-active");
   _ensureDroneMarkerLayers(map);
 
   const demId = mode === "map" ? "terrain-dem" : mode === "explore" ? "explore-terrain-dem" : "trip-terrain-dem";
@@ -19603,6 +19680,7 @@ async function startDroneFlight({ mode, map, name, rawCoords }) {
   _droneState.u = 0;
   _droneState.totalDurS = totalDurS;
   _droneState.lastTs = 0;
+  _droneState.smoothedCenter = null;
   _droneState.smoothedBearing = null;
   _droneState.safeZoomBack = 0;
   _droneState.safePitchDrop = 0;
@@ -19744,6 +19822,7 @@ document.getElementById("btn-drone-play")?.addEventListener("click", () => {
   if (!_droneState.active || _droneState.preparing) return;
   if (_droneState.u >= 1) {
     _droneState.u = 0;
+    _droneState.smoothedCenter = null;
     _droneState.smoothedBearing = null;
   }
   _droneState.paused = !_droneState.paused;
@@ -19756,6 +19835,7 @@ document.getElementById("btn-drone-overview")?.addEventListener("click", () => {
   _droneState.u = 0;
   _droneState.paused = false;
   _droneState.lastTs = 0;
+  _droneState.smoothedCenter = null;
   _droneState.smoothedBearing = null;
   _applyDroneFrame(0, 0);
 });
@@ -19765,6 +19845,7 @@ document.getElementById("btn-drone-follow")?.addEventListener("click", () => {
   _droneState.u = 0.44;
   _droneState.paused = false;
   _droneState.lastTs = 0;
+  _droneState.smoothedCenter = null;
   _droneState.smoothedBearing = null;
   _applyDroneFrame(0.44, 0);
 });
@@ -19779,6 +19860,7 @@ document.getElementById("drone-hud-scrubber")?.addEventListener("input", (e) => 
   if (!_droneState.active || !_droneState.path) return;
   _droneState.preparing = false;
   _droneState.u = Math.max(0, Math.min(1, Number(e.target.value) / 1000));
+  _droneState.smoothedCenter = null;
   _droneState.smoothedBearing = null;
   _applyDroneFrame(_droneState.u, 0);
 });
