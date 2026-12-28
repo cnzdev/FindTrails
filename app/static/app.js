@@ -1023,6 +1023,13 @@ async function api(url, opts = {}) {
   if (cachedEntry) {
     fetchOpts.headers = { ...(fetchOpts.headers || {}), "If-None-Match": cachedEntry.etag };
   }
+  if (typeof fetchOpts.body === "string") {
+    const hdrs = fetchOpts.headers || {};
+    const hasCT = Object.keys(hdrs).some((k) => k.toLowerCase() === "content-type");
+    if (!hasCT) {
+      fetchOpts.headers = { ...hdrs, "Content-Type": "application/json" };
+    }
+  }
   const ctrl = new AbortController();
   let timedOut = false;
   const timer = timeoutMs > 0
@@ -15904,7 +15911,11 @@ function renderTripMap(fit = true) {
   tripsState.map.getSource("trip-connectors")?.setData({ type: "FeatureCollection", features: connFeatures });
 
   const selLeg = tripsState.selectedConnectorLeg;
-  const connFilter = ["==", ["get", "leg_index"], selLeg != null ? Number(selLeg) : -1];
+  const connFilter = [
+    "all",
+    ["==", ["get", "leg_index"], selLeg != null ? Number(selLeg) : -1],
+    ["==", ["get", "selected"], 1],
+  ];
   if (tripsState.map.getLayer("trip-connectors-selected-glow")) {
     tripsState.map.setFilter("trip-connectors-selected-glow", connFilter);
   }
@@ -17468,7 +17479,9 @@ async function _selectConnectorVariant(legIdx, profile) {
   if (!trip || !profile) return;
   try {
     const res = await api(`/api/trips/${trip.id}/connectors/${legIdx}/select`, {
-      method: "POST", body: JSON.stringify({ profile }),
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ profile }),
     });
     tripsState.current = res.trip;
     if (tripsState.mapPopup) { try { tripsState.mapPopup.remove(); } catch {} tripsState.mapPopup = null; }
@@ -17476,7 +17489,7 @@ async function _selectConnectorVariant(legIdx, profile) {
     const label = CONNECTOR_PROFILE_META[profile]?.label || profile;
     toast(`Connector ${legIdx + 1}→${legIdx + 2}: using ${label} route`);
   } catch (err) {
-    toast(`Could not select route: ${err.message || err}`, true);
+    toast(`Could not select route: ${err.message || err}`, "err");
   }
 }
 
