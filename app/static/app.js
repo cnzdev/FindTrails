@@ -13960,6 +13960,14 @@ const tripsState = {
   saveCombinedBusy: false,
 };
 const TRIP_DAY_COLORS = ["#ff6b2b", "#38bdf8", "#4ade80", "#f472b6", "#facc15", "#a78bfa", "#2dd4bf", "#fb923c"];
+// Connector profile variants: distinct color per profile, name always shown
+// alongside (never color-alone). Balanced keeps the purple connector identity.
+const CONNECTOR_PROFILE_META = {
+  balanced: { label: "Balanced", color: "#c084fc" },
+  shortest: { label: "Shortest", color: "#38bdf8" },
+  least_climb: { label: "Least climb", color: "#4ade80" },
+  most_mapped: { label: "Most mapped", color: "#fbbf24" },
+};
 const CONNECTOR_ACTIVITY_PRESETS = {
   hiking: { max_grade_pct: 35, allow_offtrail: true },
   bike: { max_grade_pct: 20, allow_offtrail: false },
@@ -14253,12 +14261,32 @@ function _tripConnectorLegHtml(trip, conn, legIdx) {
   const focusBtn = conn.status === "ok"
     ? `<button class="btn btn-sm btn-ghost" type="button" data-trip-action="focus-connector" data-leg="${Number(legIdx)}" title="Zoom to this connecting segment on the trip map">Zoom</button>`
     : "";
+  const variants = Array.isArray(conn.variants) ? conn.variants : [];
+  const chips = variants.length > 1 ? `<div class="connector-variant-chips" role="group" aria-label="Connector route options for leg ${legIdx + 1} to ${legIdx + 2}">` +
+    variants.map((v) => {
+      const meta = CONNECTOR_PROFILE_META[v.profile] || { label: v.profile_label || v.profile, color: "#c084fc" };
+      const dot = `<i class="legend-dot" style="background:${meta.color};"></i>`;
+      if (v.status === "deduped") {
+        const into = CONNECTOR_PROFILE_META[v.deduped_into]?.label || v.deduped_into;
+        return `<span class="connector-variant-chip deduped" title="${escapeHtml(meta.label)} found the same route as ${escapeHtml(into)}">${dot}${escapeHtml(meta.label)} <span class="muted">= ${escapeHtml(into)}</span></span>`;
+      }
+      if (v.status !== "ok") {
+        return `<span class="connector-variant-chip deduped" title="${escapeHtml(v.summary || v.status)}">${dot}${escapeHtml(meta.label)} <span class="muted">blocked</span></span>`;
+      }
+      const stats = `${fmtDist(v.distance_km)} • ↗ ${fmtElev(v.elevation_gain_m)} • max ${Math.round(v.max_grade_pct || 0)}% • ${Math.round(v.on_network_pct || 0)}% mapped`;
+      return `<button type="button" class="connector-variant-chip ${v.selected ? "selected" : ""}"
+        data-trip-action="select-connector-variant" data-leg="${Number(legIdx)}" data-profile="${escapeHtml(v.profile)}"
+        aria-pressed="${v.selected ? "true" : "false"}"
+        title="${escapeHtml(meta.label)}: ${escapeHtml(stats)}${v.selected ? " (selected — used in totals and GPX)" : " — click to use this route"}"
+        style="border-color:${meta.color};">${dot}<strong>${escapeHtml(meta.label)}</strong> <span>${escapeHtml(stats)}</span>${v.selected ? " ✓" : ""}</button>`;
+    }).join("") + `</div>` : "";
   return `
     <div class="trip-connector-leg ${cls}" data-connector-leg="${Number(legIdx)}">
       <div>
         <strong>${icon} Connector ${legIdx + 1}→${legIdx + 2}</strong>
         <span class="muted small">(${escapeHtml(fromName)} → ${escapeHtml(toName)})</span>
         <div>${escapeHtml(conn.summary || "")}</div>
+        ${chips}
         ${warnTxt}
       </div>
       ${focusBtn}
@@ -14439,15 +14467,22 @@ function _ensureTripMap() {
     tripsState.map.addSource("trip-connectors", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     tripsState.map.addLayer({
       id: "trip-connectors-casing", type: "line", source: "trip-connectors",
-      paint: { "line-color": "#0f1419", "line-width": 5.5, "line-opacity": 0.75 },
+      paint: {
+        "line-color": "#0f1419",
+        "line-width": ["case", ["==", ["get", "selected"], 1], 6.5, 4.0],
+        "line-opacity": ["case", ["==", ["get", "selected"], 1], 0.8, 0.45],
+      },
     });
+    // Every profile variant visible in its own color; selected thicker/full
+    // opacity, unselected thinner/translucent. Selected drawn last (sort key).
     tripsState.map.addLayer({
       id: "trip-connectors-layer", type: "line", source: "trip-connectors",
+      layout: { "line-sort-key": ["get", "selected"] },
       paint: {
-        "line-color": "#c084fc",
-        "line-width": 3.5,
+        "line-color": ["get", "color"],
+        "line-width": ["case", ["==", ["get", "selected"], 1], 4.2, 2.4],
         "line-dasharray": [1.3, 1.3],
-        "line-opacity": 0.98,
+        "line-opacity": ["case", ["==", ["get", "selected"], 1], 0.98, 0.55],
       },
     });
 
@@ -14496,6 +14531,12 @@ function _ensureTripMap() {
       paint: { "circle-radius": 7.5, "circle-color": "#f43f5e", "circle-stroke-width": 2.5, "circle-stroke-color": "#ffffff" },
     });
 
+    tripsState.map.on("mousemove", (e) => {
+      if (tripsState.cutSession) return;
+      const box = [[e.point.x - 5, e.point.y - 5], [e.point.x + 5, e.point.y + 5]];
+      const hits = tripsState.map.queryRenderedFeatures(box, { layers: ["trip-connectors-layer"] });
+      tripsState.map.getCanvas().style.cursor = hits.length ? "pointer" : "";
+    });
     tripsState.map.on("click", (e) => {
       if (tripsState.cutSession) {
         _handleTripCutMapClick(e.lngLat);
@@ -14508,7 +14549,10 @@ function _ensureTripMap() {
         if (tripsState.mapPopup) { try { tripsState.mapPopup.remove(); } catch {} }
         tripsState.mapPopup = new maplibregl.Popup({ maxWidth: "300px" })
           .setLngLat(e.lngLat)
-          .setHTML(`<div class="popup-title">🔗 ${escapeHtml(p.title || "Auto-Connector")}</div><div class="popup-stats">${escapeHtml(p.summary || "")}</div>`)
+          .setHTML(`<div class="popup-title">🔗 ${escapeHtml(p.title || "Auto-Connector")} — ${escapeHtml(p.profile_label || "")}</div><div class="popup-stats">${escapeHtml(p.summary || "")}</div>` +
+          (Number(p.selected) === 1
+            ? `<div class="popup-stats">✓ Selected route (totals &amp; GPX)</div>`
+            : `<div class="popup-actions" style="margin-top:6px;"><button class="btn btn-sm btn-primary" type="button" data-trip-action="select-connector-variant" data-leg="${Number(p.leg_index)}" data-profile="${escapeHtml(p.profile || "")}">Use ${escapeHtml(p.profile_label || "this")} route</button></div>`))
           .addTo(tripsState.map);
         return;
       }
@@ -14700,17 +14744,30 @@ function renderTripMap(fit = true) {
   });
   tripsState.map.getSource("trip-endpoints")?.setData({ type: "FeatureCollection", features: endpointFeatures });
 
-  const connFeatures = (trip.connectors || [])
-    .filter((c) => c.status === "ok" && c.geojson)
-    .map((c) => ({
-      type: "Feature",
-      geometry: c.geojson,
-      properties: {
-        leg_index: c.leg_index,
-        title: `Connector ${Number(c.leg_index) + 1}→${Number(c.leg_index) + 2}`,
-        summary: c.summary || "",
-      },
-    }));
+  const connFeatures = [];
+  for (const c of trip.connectors || []) {
+    const vars = (c.variants || []).filter((v) => v.status === "ok" && v.geojson);
+    const rows = vars.length ? vars
+      : (c.status === "ok" && c.geojson
+        ? [{ profile: "balanced", profile_label: "Balanced", selected: true, geojson: c.geojson, summary: c.summary }]
+        : []);
+    for (const v of rows) {
+      const meta = CONNECTOR_PROFILE_META[v.profile] || { label: v.profile_label || v.profile, color: "#c084fc" };
+      connFeatures.push({
+        type: "Feature",
+        geometry: v.geojson,
+        properties: {
+          leg_index: c.leg_index,
+          profile: v.profile,
+          profile_label: meta.label,
+          color: meta.color,
+          selected: v.selected ? 1 : 0,
+          title: `Connector ${Number(c.leg_index) + 1}→${Number(c.leg_index) + 2}`,
+          summary: v.summary || "",
+        },
+      });
+    }
+  }
   tripsState.map.getSource("trip-connectors")?.setData({ type: "FeatureCollection", features: connFeatures });
 
   _updateTripCutMapSource();
@@ -15651,6 +15708,23 @@ function _renderTripReversalBanner() {
     </div>`;
 }
 
+async function _selectConnectorVariant(legIdx, profile) {
+  const trip = tripsState.current;
+  if (!trip || !profile) return;
+  try {
+    const res = await api(`/api/trips/${trip.id}/connectors/${legIdx}/select`, {
+      method: "POST", body: JSON.stringify({ profile }),
+    });
+    tripsState.current = res.trip;
+    if (tripsState.mapPopup) { try { tripsState.mapPopup.remove(); } catch {} tripsState.mapPopup = null; }
+    renderTripDetail(false);
+    const label = CONNECTOR_PROFILE_META[profile]?.label || profile;
+    toast(`Connector ${legIdx + 1}→${legIdx + 2}: using ${label} route`);
+  } catch (err) {
+    toast(`Could not select route: ${err.message || err}`, true);
+  }
+}
+
 async function requestGenerateTripConnectors() {
   const trip = tripsState.current;
   if (!trip || (trip.trails || []).length < 2 || tripsState.connectorBusy) return;
@@ -16035,12 +16109,17 @@ document.addEventListener("click", (e) => {
   } else if (action === "cancel-reversals") {
     tripsState.reversalProposals = null;
     _renderTripReversalBanner();
+  } else if (action === "select-connector-variant") {
+    _selectConnectorVariant(Number(el.dataset.leg), el.dataset.profile || "");
   } else if (action === "focus-connector") {
     const legIdx = Number(el.dataset.leg);
     const conn = (tripsState.current?.connectors || []).find((c) => Number(c.leg_index) === legIdx);
-    if (conn?.geojson?.coordinates?.length && tripsState.map && tripsState.mapLoaded) {
+    if (conn && tripsState.map && tripsState.mapLoaded) {
       const b = new maplibregl.LngLatBounds();
-      for (const pt of conn.geojson.coordinates) {
+      const lines = (conn.variants || []).filter((v) => v.geojson?.coordinates?.length)
+        .map((v) => v.geojson.coordinates);
+      if (!lines.length && conn.geojson?.coordinates?.length) lines.push(conn.geojson.coordinates);
+      for (const coords of lines) for (const pt of coords) {
         if (Array.isArray(pt) && pt.length >= 2) b.extend([pt[0], pt[1]]);
       }
       if (!b.isEmpty()) tripsState.map.fitBounds(b, { padding: 54, maxZoom: 15.2, duration: motionDuration(500) });

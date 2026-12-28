@@ -263,6 +263,46 @@ def init_db() -> None:
             if col_name not in tc_cols:
                 conn.execute(f"ALTER TABLE trip_connectors ADD COLUMN {col_name} {col_ddl}")
 
+        # Labeled cost-profile variants per connector leg (issue #3).
+        # trip_connectors remains the SELECTED route mirror so totals/GPX
+        # keep reading one row per leg; variants carry every profile.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS trip_connector_variants (
+                trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+                leg_index INTEGER NOT NULL,
+                profile TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'ok',
+                distance_km REAL NOT NULL DEFAULT 0,
+                elevation_gain_m REAL NOT NULL DEFAULT 0,
+                elevation_loss_m REAL NOT NULL DEFAULT 0,
+                max_grade_pct REAL NOT NULL DEFAULT 0,
+                on_network_pct REAL NOT NULL DEFAULT 0,
+                summary TEXT NOT NULL DEFAULT '',
+                warnings_json TEXT NOT NULL DEFAULT '[]',
+                geojson TEXT NOT NULL DEFAULT '',
+                deduped_into TEXT NOT NULL DEFAULT '',
+                selected INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (trip_id, leg_index, profile)
+            )
+            """
+        )
+        # Backfill legacy single-route legs as the Balanced selected variant.
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO trip_connector_variants (
+                trip_id, leg_index, profile, status, distance_km,
+                elevation_gain_m, elevation_loss_m, max_grade_pct,
+                on_network_pct, summary, warnings_json, geojson,
+                deduped_into, selected, updated_at)
+            SELECT trip_id, leg_index, 'balanced', status, distance_km,
+                   elevation_gain_m, elevation_loss_m, max_grade_pct,
+                   on_network_pct, summary, warnings_json, geojson,
+                   '', 1, updated_at FROM trip_connectors
+            """
+        )
+
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS gpx_health (

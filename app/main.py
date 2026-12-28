@@ -3350,6 +3350,10 @@ class TripConnectorGenerateRequest(BaseModel):
     rules: dict[str, Any] | None = None
 
 
+class TripConnectorSelectRequest(BaseModel):
+    profile: str = Field(max_length=32)
+
+
 class TripSaveCombinedRequest(BaseModel):
     new_name: str | None = Field(default=None, max_length=160)
     mode: str = Field(default="update", pattern="^(update|as_new)$")
@@ -3383,6 +3387,10 @@ def _format_trip_response(trip: dict[str, Any]) -> dict[str, Any]:
         if member.get("geojson"):
             member["geojson"] = simplify_geojson(member["geojson"], tolerance)
         member.pop("file_path", None)
+    for conn in trip.get("connectors") or []:
+        for var in conn.get("variants") or []:
+            if var.get("geojson"):
+                var["geojson"] = simplify_geojson(var["geojson"], tolerance)
     return trip
 
 
@@ -3587,6 +3595,21 @@ async def api_generate_trip_connectors(
 
     try:
         trip = await generate_trip_connectors(trip_id, rules_override=req.rules)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return {"trip": _format_trip_response(trip)}
+
+
+@app.post("/api/trips/{trip_id}/connectors/{leg_index}/select")
+def api_select_trip_connector_variant(
+    trip_id: int, leg_index: int, req: TripConnectorSelectRequest
+) -> dict[str, Any]:
+    from app.trips import select_connector_variant
+
+    try:
+        trip = select_connector_variant(trip_id, leg_index, req.profile)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     if not trip:

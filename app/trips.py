@@ -23,7 +23,9 @@ import gpxpy
 import gpxpy.gpx
 
 from app.config import load_settings
-from app.connector import ConnectorRules, compute_connector, search_corridor_bounds, suggest_trail_reversals
+from app.connector import (CONNECTOR_PROFILES, PROFILE_ORDER, ConnectorRules,
+                           compute_connector_variants,
+                           search_corridor_bounds, suggest_trail_reversals)
 from app.database import (
     _parse_activities,
     get_db,
@@ -260,6 +262,7 @@ def _apply_member_slice_and_direction(
 
 def _clear_trip_connectors_conn(conn: Any, trip_id: int) -> None:
     conn.execute("DELETE FROM trip_connectors WHERE trip_id = ?", (trip_id,))
+    conn.execute("DELETE FROM trip_connector_variants WHERE trip_id = ?", (trip_id,))
 
 
 def list_trips(include_archived: bool = False) -> list[dict[str, Any]]:
@@ -351,6 +354,11 @@ def get_trip(trip_id: int, include_geojson: bool = False) -> dict[str, Any] | No
             """,
             (trip_id,),
         ).fetchall()
+        var_rows = conn.execute(
+            "SELECT * FROM trip_connector_variants WHERE trip_id = ?"
+            " ORDER BY leg_index ASC",
+            (trip_id,),
+        ).fetchall()
 
     trails = []
     settings = load_settings()
@@ -417,6 +425,36 @@ def get_trip(trip_id: int, include_geojson: bool = False) -> dict[str, Any] | No
         if cd.get("status") == "ok":
             conn_dist_sum += float(cd.get("distance_km") or 0.0)
             conn_gain_sum += float(cd.get("elevation_gain_m") or 0.0)
+        variants = []
+        for vr in var_rows:
+            if int(vr["leg_index"]) != int(cd["leg_index"]):
+                continue
+            vd = dict(vr)
+            try:
+                vd["warnings"] = json.loads(vd.pop("warnings_json", "[]") or "[]")
+            except (TypeError, ValueError):
+                vd["warnings"] = []
+            vd["profile_label"] = str(
+                CONNECTOR_PROFILES.get(vd["profile"], {}).get("label") or vd["profile"])
+            vd["selected"] = bool(vd.get("selected"))
+            raw_vgeo = vd.get("geojson") or ""
+            if include_geojson and raw_vgeo:
+                try:
+                    vd["geojson"] = json.loads(raw_vgeo)
+                except (TypeError, ValueError):
+                    vd["geojson"] = None
+            else:
+                vd.pop("geojson", None)
+            variants.append(vd)
+        order = {name: i for i, name in enumerate(PROFILE_ORDER)}
+        variants.sort(key=lambda v: order.get(v["profile"], 99))
+        cd["variants"] = variants
+        sel = next((v for v in variants if v["selected"]), None)
+        cd["selected_profile"] = sel["profile"] if sel else "balanced"
+        cd["deduped_profiles"] = [
+            {"profile": v["profile"], "profile_label": v["profile_label"],
+             "deduped_into": v.get("deduped_into") or ""}
+            for v in variants if v.get("status") == "deduped"]
         connectors.append(cd)
 
     trip["connectors"] = connectors
@@ -1077,6 +1115,23 @@ def preview_trip_corridors(
     return out
 
 
+def _pick_default_variant(variants, rules, preferred=None):
+    """Selected variant: user's prior profile if still ok, else Balanced,
+    else first ok profile. Balanced exceeding the climb cap yields to a
+    variant within cap."""
+    ok = [v for v in variants if v.status == "ok"]
+    if not ok:
+        return next((v for v in variants if v.profile == "balanced"), variants[0])
+    cap = rules.max_elevation_gain_m
+    def within(v):
+        return cap is None or v.elevation_gain_m <= cap + 1.0
+    for name in (preferred, "balanced", "least_climb", "most_mapped", "shortest"):
+        v = next((x for x in ok if x.profile == name), None)
+        if v is not None and (within(v) or name == preferred):
+            return v
+    return ok[0]
+
+
 async def generate_trip_connectors(
     trip_id: int, rules_override: dict[str, Any] | None = None
 ) -> dict[str, Any] | None:
@@ -1087,66 +1142,105 @@ async def generate_trip_connectors(
     trip = get_trip(trip_id, include_geojson=True)
     if not trip:
         return None
-
     trails = trip["trails"]
     if len(trails) < 2:
         return clear_trip_connectors(trip_id)
-
     rules = ConnectorRules.from_dict(trip.get("connector_rules"))
+    # Preserve the user's per-leg profile choice across re-generation when
+    # the leg still connects the same two trails.
+    prev_selected = {}
+    for c in trip.get("connectors") or []:
+        prev_selected[(int(c["leg_index"]), int(c["from_trail_id"]), int(c["to_trail_id"]))] = c.get("selected_profile")
     sem = asyncio.Semaphore(3)
 
-    async def _solve_leg(leg_idx: int) -> tuple[int, int, int, Any]:
-        a = trails[leg_idx]
-        b = trails[leg_idx + 1]
+    async def _solve_leg(leg_idx: int):
+        a, b = trails[leg_idx], trails[leg_idx + 1]
         start = (float(a["effective_end_lat"]), float(a["effective_end_lon"]))
         end = (float(b["effective_start_lat"]), float(b["effective_start_lon"]))
         async with sem:
-            res = await compute_connector(start, end, rules)
-        return leg_idx, int(a["id"]), int(b["id"]), res
+            variants = await compute_connector_variants(start, end, rules)
+        return leg_idx, int(a["id"]), int(b["id"]), variants
 
     solved = await asyncio.gather(*(_solve_leg(i) for i in range(len(trails) - 1)))
-
     now = _now()
     with get_db() as conn:
         if not conn.execute("SELECT 1 FROM trips WHERE id = ?", (trip_id,)).fetchone():
             return None
         _clear_trip_connectors_conn(conn, trip_id)
-        for leg_idx, from_id, to_id, res in solved:
+        for leg_idx, from_id, to_id, variants in solved:
+            preferred = prev_selected.get((leg_idx, from_id, to_id))
+            selected = _pick_default_variant(variants, rules, preferred)
+            for v in variants:
+                geo = v.to_geojson()
+                conn.execute(
+                    """INSERT INTO trip_connector_variants (
+                        trip_id, leg_index, profile, status, distance_km,
+                        elevation_gain_m, elevation_loss_m, max_grade_pct,
+                        on_network_pct, summary, warnings_json, geojson,
+                        deduped_into, selected, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (trip_id, leg_idx, v.profile, v.status, v.distance_km,
+                     v.elevation_gain_m, v.elevation_loss_m, v.max_grade_pct,
+                     v.on_network_pct, v.summary, json.dumps(v.warnings),
+                     json.dumps(geo, separators=(",", ":")) if geo else "",
+                     v.deduped_into or "", 1 if v is selected else 0, now))
+            res = selected
             geo = res.to_geojson()
             conn.execute(
-                """
-                INSERT INTO trip_connectors (
+                """INSERT INTO trip_connectors (
                     trip_id, leg_index, from_trail_id, to_trail_id, status,
                     distance_km, elevation_gain_m, elevation_loss_m, max_grade_pct,
                     on_network_pct, summary, warnings_json, geojson,
                     search_south, search_north, search_west, search_east,
                     search_cell_m, search_rows, search_cols, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    trip_id,
-                    leg_idx,
-                    from_id,
-                    to_id,
-                    res.status,
-                    res.distance_km,
-                    res.elevation_gain_m,
-                    res.elevation_loss_m,
-                    res.max_grade_pct,
-                    res.on_network_pct,
-                    res.summary,
-                    json.dumps(res.warnings),
-                    json.dumps(geo, separators=(",", ":")) if geo else "",
-                    (res.search_corridor or {}).get("south"),
-                    (res.search_corridor or {}).get("north"),
-                    (res.search_corridor or {}).get("west"),
-                    (res.search_corridor or {}).get("east"),
-                    (res.search_corridor or {}).get("cell_m"),
-                    (res.search_corridor or {}).get("rows"),
-                    (res.search_corridor or {}).get("cols"),
-                    now,
-                ),
-            )
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (trip_id, leg_idx, from_id, to_id, res.status, res.distance_km,
+                 res.elevation_gain_m, res.elevation_loss_m, res.max_grade_pct,
+                 res.on_network_pct, res.summary, json.dumps(res.warnings),
+                 json.dumps(geo, separators=(",", ":")) if geo else "",
+                 (res.search_corridor or {}).get("south"),
+                 (res.search_corridor or {}).get("north"),
+                 (res.search_corridor or {}).get("west"),
+                 (res.search_corridor or {}).get("east"),
+                 (res.search_corridor or {}).get("cell_m"),
+                 (res.search_corridor or {}).get("rows"),
+                 (res.search_corridor or {}).get("cols"), now))
+        conn.execute("UPDATE trips SET updated_at = ? WHERE id = ?", (now, trip_id))
+    return get_trip(trip_id, include_geojson=True)
+
+
+def select_connector_variant(trip_id: int, leg_index: int, profile: str):
+    """Pick one profile variant for a leg; mirror it into trip_connectors
+    so totals and combined GPX use the selected route only."""
+    profile = str(profile or "").strip().lower()
+    if profile not in CONNECTOR_PROFILES:
+        raise ValueError(f"Unknown connector profile: {profile}")
+    now = _now()
+    with get_db() as conn:
+        if not conn.execute("SELECT 1 FROM trips WHERE id = ?", (trip_id,)).fetchone():
+            return None
+        var = conn.execute(
+            "SELECT * FROM trip_connector_variants WHERE trip_id = ? AND leg_index = ? AND profile = ?",
+            (trip_id, leg_index, profile)).fetchone()
+        if not var:
+            raise ValueError("Connector variant not found for this leg")
+        if var["status"] != "ok":
+            raise ValueError(
+                f"{CONNECTOR_PROFILES[profile]['label']} is not selectable "
+                f"({var['status']}" + (f", same route as {var['deduped_into']}" if var["deduped_into"] else "") + ")")
+        conn.execute(
+            "UPDATE trip_connector_variants SET selected = CASE WHEN profile = ? THEN 1 ELSE 0 END"
+            " WHERE trip_id = ? AND leg_index = ?", (profile, trip_id, leg_index))
+        conn.execute(
+            """UPDATE trip_connectors SET status = ?, distance_km = ?,
+                   elevation_gain_m = ?, elevation_loss_m = ?, max_grade_pct = ?,
+                   on_network_pct = ?, summary = ?, warnings_json = ?,
+                   geojson = ?, updated_at = ?
+               WHERE trip_id = ? AND leg_index = ?""",
+            (var["status"], var["distance_km"], var["elevation_gain_m"],
+             var["elevation_loss_m"], var["max_grade_pct"], var["on_network_pct"],
+             var["summary"], var["warnings_json"], var["geojson"], now,
+             trip_id, leg_index))
         conn.execute("UPDATE trips SET updated_at = ? WHERE id = ?", (now, trip_id))
     return get_trip(trip_id, include_geojson=True)
 

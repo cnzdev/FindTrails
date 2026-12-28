@@ -191,6 +191,26 @@ class ConnectorRules:
         return asdict(self.normalized())
 
 
+# Labeled cost-profile variants (issue #3 slice): same corridor/grid/fetch,
+# different weights on the existing distance/slope/surface/climb cost terms.
+# Balanced is the historical single-route behavior and the default selection.
+CONNECTOR_PROFILES: dict[str, dict[str, Any]] = {
+    "balanced": {"label": "Balanced", "climb_scale": 1.0, "surface_compress": 0.0,
+                 "offnetwork_mult": 1.0, "network_mult": 1.0, "tobler_pow": 1.0,
+                 "descent_scale": 0.0, "min_h_mult": 0.175},
+    "shortest": {"label": "Shortest", "climb_scale": 0.08, "surface_compress": 0.85,
+                 "offnetwork_mult": 1.0, "network_mult": 1.0, "tobler_pow": 0.2,
+                 "descent_scale": 0.0, "min_h_mult": 0.5},
+    "least_climb": {"label": "Least climb", "climb_scale": 6.0, "surface_compress": 0.3,
+                    "offnetwork_mult": 1.0, "network_mult": 1.0, "tobler_pow": 0.7,
+                    "descent_scale": 0.25, "min_h_mult": 0.12},
+    "most_mapped": {"label": "Most mapped", "climb_scale": 0.6, "surface_compress": 0.0,
+                    "offnetwork_mult": 10.0, "network_mult": 0.7, "tobler_pow": 1.0,
+                    "descent_scale": 0.0, "min_h_mult": 0.09},
+}
+PROFILE_ORDER = tuple(CONNECTOR_PROFILES)
+
+
 @dataclass
 class ConnectorResult:
     status: str  # "ok" | "exceeds_cap" | "blocked"
@@ -205,6 +225,11 @@ class ConnectorResult:
     # Actual padded search-corridor bounds/grid the A* searched, or None
     # when no search ran (direct junction / over distance cap).
     search_corridor: dict[str, Any] | None = None
+    profile: str = "balanced"
+    profile_label: str = "Balanced"
+    # When this profile converged to a near-identical route as an earlier
+    # profile, status="deduped" and this names the profile it matched.
+    deduped_into: str = ""
 
     def to_geojson(self) -> dict[str, Any] | None:
         if len(self.coordinates) < 2:
@@ -932,6 +957,7 @@ def _astar_solve(
     end_rc: tuple[int, int],
     rules: ConnectorRules,
     climb_penalty_scale: float = 1.0,
+    profile: str = "balanced",
 ) -> tuple[list[int] | None, dict[str, int], float]:
     rows, cols = grid.rows, grid.cols
     sr, sc = start_rc
@@ -940,7 +966,8 @@ def _astar_solve(
     goal_idx = er * cols + ec
 
     preset = ACTIVITY_PRESETS[rules.activity]
-    climb_weight = float(preset["climb_penalty"]) * climb_penalty_scale
+    prof = CONNECTOR_PROFILES.get(profile, CONNECTOR_PROFILES["balanced"])
+    climb_weight = float(preset["climb_penalty"]) * climb_penalty_scale * float(prof["climb_scale"])
     max_grade = float(rules.max_grade_pct or preset["max_grade_pct"])
     net_max_grade = min(48.0, max(max_grade * 1.35, max_grade + 10.0))
     if rules.activity in ("ohv", "horse"):
@@ -975,7 +1002,7 @@ def _astar_solve(
     dx_m = grid.dx_m
     dy_m = grid.dy_m
     diag_m = grid.diag_m
-    min_h_mult = 0.175
+    min_h_mult = float(prof["min_h_mult"])
 
     def _heuristic(r: int, c: int) -> float:
         return min_h_mult * math.hypot((r - er) * dy_m, (c - ec) * dx_m)
@@ -1070,9 +1097,21 @@ def _astar_solve(
 
             # Tobler's hiking effort factor: optimal slight downhill (-5%), exponential penalty on steep slopes
             tobler = math.exp(min(6.0, 3.5 * (abs(grade_frac + 0.05) - 0.05)))
-            step_cost = step_d * tobler * cmult[v]
+            if prof["tobler_pow"] != 1.0:
+                tobler = tobler ** float(prof["tobler_pow"])
+            eff_cmult = cmult[v]
+            if prof["surface_compress"]:
+                k = float(prof["surface_compress"])
+                eff_cmult = eff_cmult * (1.0 - k) + k
+            if vnet:
+                eff_cmult *= float(prof["network_mult"])
+            else:
+                eff_cmult *= float(prof["offnetwork_mult"])
+            step_cost = step_d * tobler * eff_cmult
             if dz > 0.0:
-                step_cost += climb_weight * dz * cmult[v]
+                step_cost += climb_weight * dz * eff_cmult
+            elif dz < 0.0 and prof["descent_scale"]:
+                step_cost += climb_weight * float(prof["descent_scale"]) * (-dz) * eff_cmult
             if abs_grade_pct > max_grade * 0.75 and not vnet:
                 # Smooth repulsive cushion near the user's max grade ceiling
                 excess = (abs_grade_pct - max_grade * 0.75) / max(1.0, max_grade * 0.25)
@@ -1226,6 +1265,191 @@ def search_corridor_bounds(
     }
 
 
+def _result_from_path(grid, raw_path, start, end, rules, warnings, corridor, profile):
+    s_lat, s_lon = start; e_lat, e_lon = end
+    smoothed = _smooth_grid_path(grid, raw_path, rules)
+    coords = []; dist_m = net_m = gain_m = loss_m = max_grade_seen = 0.0
+    pts = []
+    for i, cidx in enumerate(smoothed):
+        r, c = divmod(cidx, grid.cols)
+        if i == 0: lat, lon = s_lat, s_lon
+        elif i == len(smoothed) - 1: lat, lon = e_lat, e_lon
+        else: lat, lon = grid.rc_to_latlon(r, c)
+        pts.append((lat, lon, float(grid.ele[cidx]), bool(grid.is_network[cidx])))
+    for i, (lat, lon, ele, is_net) in enumerate(pts):
+        coords.append([round(lon, 6), round(lat, 6), round(ele, 1)])
+        if i > 0:
+            plat, plon, pele, pnet = pts[i - 1]
+            seg_d = haversine_m(plat, plon, lat, lon)
+            dist_m += seg_d
+            net_m += seg_d if (is_net and pnet) else (0.5 * seg_d if (is_net or pnet) else 0.0)
+            dz = ele - pele
+            if dz > 0: gain_m += dz
+            else: loss_m += -dz
+            if seg_d >= 5.0:
+                max_grade_seen = max(max_grade_seen, abs(dz) / seg_d * 100.0)
+    on_net_pct = round((net_m / dist_m * 100.0) if dist_m > 0 else 100.0, 1)
+    off_pct = round(max(0.0, 100.0 - on_net_pct), 1)
+    if on_net_pct >= 96.0: mix = "follows mapped paths/tracks/roads"
+    elif on_net_pct <= 4.0: mix = "100% off-trail 3D terrain contour"
+    else: mix = f"{round(on_net_pct)}% mapped path/road • {round(off_pct)}% off-trail 3D terrain"
+    summary = f"{dist_m * M_TO_MILES:.2f} mi • {mix} • ↗ {round(gain_m * 3.28084)} ft • max {max_grade_seen:.0f}% grade"
+    warn = list(warnings)
+    if rules.max_elevation_gain_m is not None and gain_m > rules.max_elevation_gain_m + 1.0:
+        warn.append(f"Exceeds your climb cap (+{round(gain_m * 3.28084)} ft > +{round(rules.max_elevation_gain_m * 3.28084)} ft).")
+    return ConnectorResult(
+        status="ok", coordinates=coords, distance_km=round(dist_m / 1000.0, 3),
+        elevation_gain_m=round(gain_m, 1), elevation_loss_m=round(loss_m, 1),
+        max_grade_pct=round(max_grade_seen, 1), on_network_pct=on_net_pct,
+        summary=summary, warnings=warn, search_corridor=corridor,
+        profile=profile, profile_label=str(CONNECTOR_PROFILES[profile]["label"]),
+    )
+
+
+def _path_gain(grid, p):
+    return sum(max(0.0, grid.ele[p[i]] - grid.ele[p[i - 1]]) for i in range(1, len(p)))
+
+
+def _solve_profile(grid, start_rc, end_rc, start, end, rules, warnings, corridor, profile):
+    raw_path, blockers, min_rej = _astar_solve(grid, start_rc, end_rc, rules, profile=profile)
+    if raw_path is None:
+        return ConnectorResult(status="blocked",
+            summary=_describe_blockers(blockers, rules, min_rej), warnings=list(warnings),
+            search_corridor=corridor, profile=profile,
+            profile_label=str(CONNECTOR_PROFILES[profile]["label"]))
+    if profile == "balanced" and rules.max_elevation_gain_m is not None \
+            and _path_gain(grid, raw_path) > rules.max_elevation_gain_m:
+        # Historical climb-cap retry (penalty x6) -- now also the visible
+        # Least climb profile's climb weight, so Balanced keeps its old
+        # behavior while the alternative is shown instead of discarded.
+        alt_path, _, _ = _astar_solve(grid, start_rc, end_rc, rules, climb_penalty_scale=6.0)
+        if alt_path is not None:
+            raw_path = alt_path
+    return _result_from_path(grid, raw_path, start, end, rules, warnings, corridor, profile)
+
+
+def _route_overlap(a: ConnectorResult, b: ConnectorResult, tol_m: float = 45.0) -> float:
+    """Symmetric fraction of sampled points within tol_m of the other line."""
+    def samples(res):
+        pts = [(c[1], c[0]) for c in res.coordinates]
+        out = []
+        for i in range(1, len(pts)):
+            d = haversine_m(*pts[i-1], *pts[i]); n = max(1, int(d // 30))
+            for k in range(n):
+                t = k / n
+                out.append((pts[i-1][0] + t*(pts[i][0]-pts[i-1][0]),
+                            pts[i-1][1] + t*(pts[i][1]-pts[i-1][1])))
+        if pts: out.append(pts[-1])
+        return out
+    def frac(src, dst_pts):
+        if not src or not dst_pts: return 0.0
+        # bucket dst by ~tol grid for speed
+        cell = tol_m / 111132.92
+        buckets = {}
+        for lat, lon in dst_pts:
+            buckets.setdefault((int(lat/cell), int(lon/cell)), []).append((lat, lon))
+        hit = 0
+        for lat, lon in src:
+            found = False
+            for dr in (-1, 0, 1):
+                for dc in (-2, 0, 2):
+                    for plat, plon in buckets.get((int(lat/cell)+dr, int(lon/cell)+dc), []):
+                        if haversine_m(lat, lon, plat, plon) <= tol_m:
+                            found = True; break
+                    if found: break
+                if found: break
+            hit += 1 if found else 0
+        return hit / len(src)
+    sa, sb = samples(a), samples(b)
+    return min(frac(sa, sb), frac(sb, sa))
+
+
+def _dedupe_variants(results: list[ConnectorResult]) -> list[ConnectorResult]:
+    kept: list[ConnectorResult] = []
+    for res in results:
+        if res.status != "ok":
+            kept.append(res); continue
+        match = None
+        for other in kept:
+            if other.status != "ok": continue
+            dist_close = abs(res.distance_km - other.distance_km) <= max(0.03, 0.02 * other.distance_km)
+            gain_close = abs(res.elevation_gain_m - other.elevation_gain_m) <= max(8.0, 0.10 * max(other.elevation_gain_m, 1.0))
+            if dist_close and gain_close and _route_overlap(res, other) >= 0.92:
+                match = other; break
+        if match is not None:
+            res.status = "deduped"
+            res.deduped_into = match.profile
+            res.summary = f"Same route as {match.profile_label} — {res.summary}"
+            res.coordinates = []
+        kept.append(res)
+    return kept
+
+
+def solve_connector_variants_on_data(
+    start, end, rules, *, dem_sampler=None, osm_elements=None,
+    cached_polylines=None, extra_warnings=None,
+) -> list[ConnectorResult]:
+    """All labeled profile variants sharing ONE corridor grid/fetch."""
+    rules = rules.normalized()
+    warnings = list(extra_warnings or [])
+    s_lat, s_lon = float(start[0]), float(start[1])
+    e_lat, e_lon = float(end[0]), float(end[1])
+    direct_m = haversine_m(s_lat, s_lon, e_lat, e_lon)
+    cap_m = rules.max_distance_miles * MILES_TO_M
+    if direct_m <= 30.0 or direct_m > cap_m:
+        base = solve_connector_on_data(start, end, rules, dem_sampler=dem_sampler,
+                                       extra_warnings=warnings)
+        out = [base]
+        for prof in PROFILE_ORDER[1:]:
+            out.append(ConnectorResult(
+                status="deduped" if base.status == "ok" else base.status,
+                summary=(f"Same route as Balanced — {base.summary}" if base.status == "ok" else base.summary),
+                warnings=list(warnings), profile=prof,
+                profile_label=str(CONNECTOR_PROFILES[prof]["label"]),
+                deduped_into="balanced" if base.status == "ok" else ""))
+        return out
+    corridor = search_corridor_bounds(start, end, rules)
+    assert corridor is not None
+    grid = _CorridorGrid(corridor["south"], corridor["north"], corridor["west"],
+                         corridor["east"], corridor["cell_m"])
+    corridor["rows"], corridor["cols"] = grid.rows, grid.cols
+    if dem_sampler is not None:
+        idx = 0; last_valid = 0.0; missing = 0
+        for r in range(grid.rows):
+            lat = grid.south + r * grid.dlat
+            for c in range(grid.cols):
+                val = dem_sampler(lat, grid.west + c * grid.dlon)
+                if val is None or not math.isfinite(val):
+                    missing += 1; grid.ele[idx] = last_valid
+                else:
+                    last_valid = float(val); grid.ele[idx] = last_valid
+                idx += 1
+        if missing == grid.rows * grid.cols:
+            warnings.append("3D DEM tiles unavailable — routed without terrain slope data.")
+    else:
+        warnings.append("3D DEM tiles unavailable — routed without terrain slope data.")
+    _rasterize_vectors(grid, rules, osm_elements, cached_polylines)
+    start_rc = grid.latlon_to_rc(s_lat, s_lon)
+    end_rc = grid.latlon_to_rc(e_lat, e_lon)
+    results = [_solve_profile(grid, start_rc, end_rc, (s_lat, s_lon), (e_lat, e_lon),
+                              rules, warnings, corridor, prof) for prof in PROFILE_ORDER]
+    results = _dedupe_variants(results)
+    # Climb cap: leg is blocked only if EVERY ok variant exceeds it.
+    if rules.max_elevation_gain_m is not None:
+        ok = [r for r in results if r.status == "ok"]
+        if ok and all(r.elevation_gain_m > rules.max_elevation_gain_m + 1.0 for r in ok):
+            best = min(ok, key=lambda r: r.elevation_gain_m)
+            for r in ok:
+                r.status = "blocked"
+                r.summary = (
+                    f"No feasible connector within climb cap: minimum-climb path gains "
+                    f"+{round(best.elevation_gain_m)} m (+{round(best.elevation_gain_m * 3.28084)} ft), "
+                    f"exceeding your +{round(rules.max_elevation_gain_m)} m "
+                    f"(+{round(rules.max_elevation_gain_m * 3.28084)} ft) limit.")
+                r.coordinates = []
+    return results
+
+
 def solve_connector_on_data(
     start: tuple[float, float],
     end: tuple[float, float],
@@ -1236,15 +1460,13 @@ def solve_connector_on_data(
     cached_polylines: list[list[tuple[float, float]]] | None = None,
     extra_warnings: list[str] | None = None,
 ) -> ConnectorResult:
-    """Pure deterministic solver: route from ``start=(lat, lon)`` to ``end=(lat, lon)``."""
+    """Pure deterministic solver: Balanced route start=(lat, lon) to end=(lat, lon)."""
     rules = rules.normalized()
     warnings = list(extra_warnings or [])
-
     s_lat, s_lon = float(start[0]), float(start[1])
     e_lat, e_lon = float(end[0]), float(end[1])
     direct_m = haversine_m(s_lat, s_lon, e_lat, e_lon)
     cap_m = rules.max_distance_miles * MILES_TO_M
-
     if direct_m <= 30.0:
         e0 = round(dem_sampler(s_lat, s_lon) or 0.0, 1) if dem_sampler else 0.0
         e1 = round(dem_sampler(e_lat, e_lon) or e0, 1) if dem_sampler else e0
@@ -1253,166 +1475,54 @@ def solve_connector_on_data(
             coords.append([round(e_lon, 6), round(e_lat, 6), e1])
         else:
             coords.append(list(coords[0]))
-        gain = max(0.0, e1 - e0)
-        loss = max(0.0, e0 - e1)
+        gain = max(0.0, e1 - e0); loss = max(0.0, e0 - e1)
         return ConnectorResult(
-            status="ok",
-            coordinates=coords,
-            distance_km=round(direct_m / 1000.0, 3),
-            elevation_gain_m=round(gain, 1),
-            elevation_loss_m=round(loss, 1),
+            status="ok", coordinates=coords, distance_km=round(direct_m / 1000.0, 3),
+            elevation_gain_m=round(gain, 1), elevation_loss_m=round(loss, 1),
             max_grade_pct=round((abs(e1 - e0) / direct_m * 100.0) if direct_m > 1.0 else 0.0, 1),
-            on_network_pct=100.0,
-            summary="Direct trailhead junction (< 30 m gap)",
-            warnings=warnings,
-        )
-
+            on_network_pct=100.0, summary="Direct trailhead junction (< 30 m gap)",
+            warnings=warnings)
     if direct_m > cap_m:
         mi = direct_m * M_TO_MILES
         return ConnectorResult(
             status="exceeds_cap",
-            summary=(
-                f"Gap is {mi:.1f} mi, exceeding your {rules.max_distance_miles:g} mi "
-                "auto-connector limit (treat as a driving/shuttle transfer or raise the limit in Settings)."
-            ),
-            warnings=warnings,
-        )
-
+            summary=(f"Gap is {mi:.1f} mi, exceeding your {rules.max_distance_miles:g} mi "
+                     "auto-connector limit (treat as a driving/shuttle transfer or raise the limit in Settings)."),
+            warnings=warnings)
+    # Balanced only, but via the shared variant machinery on one grid.
     corridor = search_corridor_bounds(start, end, rules)
-    assert corridor is not None  # direct/cap cases returned above
-    grid = _CorridorGrid(
-        corridor["south"], corridor["north"], corridor["west"], corridor["east"],
-        corridor["cell_m"],
-    )
+    assert corridor is not None
+    grid = _CorridorGrid(corridor["south"], corridor["north"], corridor["west"],
+                         corridor["east"], corridor["cell_m"])
     corridor["rows"], corridor["cols"] = grid.rows, grid.cols
-
-    # Populate 3D DEM elevations
-    missing_dem = 0
     if dem_sampler is not None:
-        idx = 0
-        last_valid = 0.0
+        idx = 0; last_valid = 0.0; missing = 0
         for r in range(grid.rows):
             lat = grid.south + r * grid.dlat
             for c in range(grid.cols):
-                lon = grid.west + c * grid.dlon
-                val = dem_sampler(lat, lon)
+                val = dem_sampler(lat, grid.west + c * grid.dlon)
                 if val is None or not math.isfinite(val):
-                    missing_dem += 1
-                    grid.ele[idx] = last_valid
+                    missing += 1; grid.ele[idx] = last_valid
                 else:
-                    last_valid = float(val)
-                    grid.ele[idx] = last_valid
+                    last_valid = float(val); grid.ele[idx] = last_valid
                 idx += 1
-        if missing_dem == grid.rows * grid.cols:
+        if missing == grid.rows * grid.cols:
             warnings.append("3D DEM tiles unavailable — routed without terrain slope data.")
     else:
         warnings.append("3D DEM tiles unavailable — routed without terrain slope data.")
-
     _rasterize_vectors(grid, rules, osm_elements, cached_polylines)
-
-    start_rc = grid.latlon_to_rc(s_lat, s_lon)
-    end_rc = grid.latlon_to_rc(e_lat, e_lon)
-
-    raw_path, blockers, min_rej_grade = _astar_solve(grid, start_rc, end_rc, rules, climb_penalty_scale=1.0)
-    if raw_path is None:
-        return ConnectorResult(
-            status="blocked",
-            summary=_describe_blockers(blockers, rules, min_rej_grade),
-            warnings=warnings,
-            search_corridor=corridor,
-        )
-
-    def _measure_gain(p: list[int]) -> float:
-        g = 0.0
-        for i in range(1, len(p)):
-            dz = grid.ele[p[i]] - grid.ele[p[i - 1]]
-            if dz > 0:
-                g += dz
-        return g
-
-    if rules.max_elevation_gain_m is not None and _measure_gain(raw_path) > rules.max_elevation_gain_m:
-        # Retry once with heavy vertical climb aversion to contour around intermediate peaks
-        alt_path, _, _ = _astar_solve(grid, start_rc, end_rc, rules, climb_penalty_scale=6.0)
-        if alt_path is not None:
-            raw_path = alt_path
-
-    smoothed = _smooth_grid_path(grid, raw_path, rules)
-
-    # Build exact coordinates (pinning exact start/end trailhead coordinates) and stats
-    coords: list[list[float]] = []
-    dist_m = 0.0
-    net_m = 0.0
-    gain_m = 0.0
-    loss_m = 0.0
-    max_grade_seen = 0.0
-
-    pts_latlon_ele: list[tuple[float, float, float, bool]] = []
-    for i, cidx in enumerate(smoothed):
-        r, c = divmod(cidx, grid.cols)
-        if i == 0:
-            lat, lon = s_lat, s_lon
-        elif i == len(smoothed) - 1:
-            lat, lon = e_lat, e_lon
-        else:
-            lat, lon = grid.rc_to_latlon(r, c)
-        pts_latlon_ele.append((lat, lon, float(grid.ele[cidx]), bool(grid.is_network[cidx])))
-
-    for i, (lat, lon, ele, is_net) in enumerate(pts_latlon_ele):
-        coords.append([round(lon, 6), round(lat, 6), round(ele, 1)])
-        if i > 0:
-            plat, plon, pele, pnet = pts_latlon_ele[i - 1]
-            seg_d = haversine_m(plat, plon, lat, lon)
-            dist_m += seg_d
-            if is_net and pnet:
-                net_m += seg_d
-            elif is_net or pnet:
-                net_m += 0.5 * seg_d
-            dz = ele - pele
-            if dz > 0:
-                gain_m += dz
-            else:
-                loss_m += -dz
-            if seg_d >= 5.0:
-                max_grade_seen = max(max_grade_seen, abs(dz) / seg_d * 100.0)
-
-    if rules.max_elevation_gain_m is not None and gain_m > rules.max_elevation_gain_m + 1.0:
-        return ConnectorResult(
-            status="blocked",
-            summary=(
-                f"No feasible connector within climb cap: minimum-climb path gains "
-                f"+{round(gain_m)} m (+{round(gain_m * 3.28084)} ft), exceeding your "
-                f"+{round(rules.max_elevation_gain_m)} m (+{round(rules.max_elevation_gain_m * 3.28084)} ft) limit."
-            ),
-            warnings=warnings,
-            search_corridor=corridor,
-        )
-
-    on_net_pct = round((net_m / dist_m * 100.0) if dist_m > 0 else 100.0, 1)
-    off_pct = round(max(0.0, 100.0 - on_net_pct), 1)
-    mi = dist_m * M_TO_MILES
-    ft_gain = round(gain_m * 3.28084)
-
-    if on_net_pct >= 96.0:
-        mix = "follows mapped paths/tracks/roads"
-    elif on_net_pct <= 4.0:
-        mix = "100% off-trail 3D terrain contour"
-    else:
-        mix = f"{round(on_net_pct)}% mapped path/road • {round(off_pct)}% off-trail 3D terrain"
-
-    summary = f"{mi:.2f} mi • {mix} • ↗ {ft_gain} ft • max {max_grade_seen:.0f}% grade"
-
-    return ConnectorResult(
-        status="ok",
-        coordinates=coords,
-        distance_km=round(dist_m / 1000.0, 3),
-        elevation_gain_m=round(gain_m, 1),
-        elevation_loss_m=round(loss_m, 1),
-        max_grade_pct=round(max_grade_seen, 1),
-        on_network_pct=on_net_pct,
-        summary=summary,
-        warnings=warnings,
-        search_corridor=corridor,
-    )
+    res = _solve_profile(grid, grid.latlon_to_rc(s_lat, s_lon), grid.latlon_to_rc(e_lat, e_lon),
+                         (s_lat, s_lon), (e_lat, e_lon), rules, warnings, corridor, "balanced")
+    if res.status == "ok" and rules.max_elevation_gain_m is not None \
+            and res.elevation_gain_m > rules.max_elevation_gain_m + 1.0:
+        # Preserve historical single-route semantics exactly.
+        res.status = "blocked"; res.coordinates = []
+        res.summary = (
+            f"No feasible connector within climb cap: minimum-climb path gains "
+            f"+{round(res.elevation_gain_m)} m (+{round(res.elevation_gain_m * 3.28084)} ft), "
+            f"exceeding your +{round(rules.max_elevation_gain_m)} m "
+            f"(+{round(rules.max_elevation_gain_m * 3.28084)} ft) limit.")
+    return res
 
 
 # ---------------------------------------------------------------------------
@@ -1573,12 +1683,48 @@ async def compute_connector(
     return await loop.run_in_executor(
         get_worker_pool(),
         lambda: solve_connector_on_data(
-            start,
-            end,
-            rules,
+            start, end, rules,
             dem_sampler=mosaic.sample if mosaic else None,
-            osm_elements=osm_elements,
-            cached_polylines=cached_polys,
+            osm_elements=osm_elements, cached_polylines=cached_polys,
+            extra_warnings=warnings,
+        ),
+    )
+
+
+async def compute_connector_variants(
+    start: tuple[float, float], end: tuple[float, float], rules: ConnectorRules,
+) -> list[ConnectorResult]:
+    """Fetch corridor DEM+OSM ONCE, solve all profile variants on it."""
+    from app.threading_pool import get_worker_pool
+    rules = rules.normalized()
+    s_lat, s_lon = float(start[0]), float(start[1])
+    e_lat, e_lon = float(end[0]), float(end[1])
+    direct_m = haversine_m(s_lat, s_lon, e_lat, e_lon)
+    if direct_m > rules.max_distance_miles * MILES_TO_M or direct_m <= 30.0:
+        return solve_connector_variants_on_data(start, end, rules)
+    corridor = search_corridor_bounds(start, end, rules)
+    assert corridor is not None
+    south, north = corridor["south"], corridor["north"]
+    west, east = corridor["west"], corridor["east"]
+    warnings: list[str] = []
+    async def _safe_osm() -> list[dict[str, Any]]:
+        try:
+            return await fetch_corridor_osm_elements(south, north, west, east)
+        except Exception:
+            warnings.append("Live OSM road/barrier lookup timed out — routed with 3D DEM & cached trails.")
+            return []
+    mosaic, osm_elements, cached_polys = await asyncio.gather(
+        _load_terrarium_mosaic(south, north, west, east, corridor["cell_m"]),
+        _safe_osm(),
+        asyncio.to_thread(_collect_cached_corridor_polylines, south, north, west, east),
+    )
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        get_worker_pool(),
+        lambda: solve_connector_variants_on_data(
+            start, end, rules,
+            dem_sampler=mosaic.sample if mosaic else None,
+            osm_elements=osm_elements, cached_polylines=cached_polys,
             extra_warnings=warnings,
         ),
     )

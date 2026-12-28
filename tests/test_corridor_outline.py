@@ -95,9 +95,9 @@ def test_corridor_persisted_and_previewed(tmp_path, monkeypatch):
     assert trips.preview_trip_corridors(999999) is None
 
     async def _pure(start, end, rules):
-        return solve_connector_on_data(start, end, rules)
+        return [solve_connector_on_data(start, end, rules)]
 
-    monkeypatch.setattr(trips, "compute_connector", _pure)
+    monkeypatch.setattr(trips, "compute_connector_variants", _pure)
     out = asyncio.run(trips.generate_trip_connectors(trip["id"]))
     conn = out["connectors"][0]
     assert conn["status"] == "ok"

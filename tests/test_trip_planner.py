@@ -239,7 +239,9 @@ def test_loop_cut_reversal_connectors_and_superset_gpx_editor_roundtrip(
             warnings=[],
         )
 
-    monkeypatch.setattr("app.trips.compute_connector", _fake_compute)
+    async def _fake_variants(start, end, rules):
+        return [await _fake_compute(start, end, rules)]
+    monkeypatch.setattr("app.trips.compute_connector_variants", _fake_variants)
 
     gen_resp = client.post(
         f"/api/trips/{trip_id}/connectors/generate",
