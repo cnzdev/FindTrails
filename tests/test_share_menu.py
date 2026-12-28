@@ -305,11 +305,11 @@ console.log(JSON.stringify({mac, linux,
     res = subprocess.run([node, "-e", harness], capture_output=True, text=True, timeout=30)
     assert res.returncode == 0, res.stderr
     out = json.loads(res.stdout)
-    assert [i["id"] for i in out["mac"]] == ["share", "copy", "reveal", "download"]
+    assert [i["id"] for i in out["mac"]] == ["share", "copy", "reveal", "link", "download"]
     assert out["mac"][1]["label"] == "Copy 3 files"
     assert out["mac"][2]["label"] == "Reveal in Finder"
     # No navigator.share for the type -> Share… omitted; Copy disabled honestly.
-    assert [i["id"] for i in out["linux"]] == ["copy", "reveal", "download"]
+    assert [i["id"] for i in out["linux"]] == ["copy", "reveal", "link", "download"]
     assert out["linux"][0]["enabled"] is False
     assert out["linux"][0]["label"] == "Copy file"
     assert out["gpx"] is False and out["png"] is True and out["none"] is False

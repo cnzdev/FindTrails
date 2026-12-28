@@ -266,15 +266,27 @@
                 <div class="btn-group" id="trip-basemap-switcher">
                   <button class="map-btn active" aria-pressed="true" data-layer="topo" type="button">Topo</button>
                   <button class="map-btn" data-layer="satellite" type="button">Satellite</button>
+                  <button class="map-btn" data-layer="osm" type="button">Streets</button>
                 </div>
-                <button class="map-btn" id="btn-trip-terrain" type="button" title="Toggle 3D Mountain Terrain &amp; Tilt (Right-drag to rotate/tilt)">3D Terrain</button>
+                <button class="map-btn" id="btn-trip-terrain" type="button" aria-pressed="false" title="Toggle 3D Mountain Terrain &amp; Tilt (Right-drag to rotate/tilt)">3D Terrain</button>
                 <button class="map-btn" id="btn-trip-box-zoom" type="button" title="Drag a box on the map to zoom into an area (or hold Shift + Drag anytime)">⬚ Box Zoom</button>
+                <button class="map-btn" id="btn-trip-fit" type="button" title="Fit map to whole plan">⛶ Fit Plan</button>
               </div>
               <div class="trip-map-legend" id="trip-map-legend">
                 <span><i class="legend-dot" style="background:#ff6b2b;"></i> Plan Trails</span>
-                <span><i class="legend-dot" style="background:#c084fc;"></i> Auto-Connector</span>
+                <span title="Connector route options — selected route is thicker/brighter"><i class="legend-dot" style="background:#c084fc;"></i> Balanced</span>
+                <span><i class="legend-dot" style="background:#38bdf8;"></i> Shortest</span>
+                <span><i class="legend-dot" style="background:#4ade80;"></i> Least climb</span>
+                <span><i class="legend-dot" style="background:#fbbf24;"></i> Most mapped</span>
+                <label class="checkbox-inline" style="pointer-events:auto;" title="Outline the real corridor the connector search runs in (yellow while searching, faint after)">
+                  <input type="checkbox" id="trip-show-corridors" checked /> <i class="legend-dot" style="background:#facc15;"></i> Search corridor
+                </label>
                 <span><i class="legend-dot" style="background:#22c55e;"></i> Area Candidates</span>
+                <span class="muted" title="Right-click anywhere on the map for Street View, directions, coordinates, and planning">Right-click: Street View &amp; more</span>
               </div>
+              <div class="trip-map-resize" id="trip-map-resize" role="separator" aria-orientation="horizontal"
+                   aria-label="Resize plan map height" aria-valuemin="240" aria-valuemax="900" aria-valuenow="390"
+                   tabindex="0" title="Drag to resize map height (arrow keys work too)"></div>
             </div>
 
             <div class="trip-workspace-resizer" id="trip-workspace-resizer" role="separator" aria-orientation="vertical" aria-label="Resize map and trails sidebar" tabindex="0" title="Drag to resize map and trails panel (double-click to reset)">
@@ -347,7 +359,8 @@
                   <div class="trip-combined-totals small" id="trip-combined-totals"></div>
                   <div class="trip-superset-controls">
                     <input type="text" id="trip-superset-name" maxlength="120" aria-label="Combined plan GPX name" placeholder="Combined GPX name..." />
-                    <button class="btn btn-sm" id="btn-trip-save-gpx" type="button" title="Save all ordered trails + generated connectors + boundary markers as one GPX in My Trails">💾 Save Single GPX</button>
+                    <button class="btn btn-sm" id="btn-trip-save-gpx" type="button" title="Save all ordered trails + generated connectors + boundary markers as one GPX in My Trails; re-saving updates the same combined trail (.bak kept)">💾 Save Single GPX</button>
+                    <button class="btn btn-sm" id="btn-trip-save-gpx-as" type="button" title="Save the combined plan as a separate new trail in My Trails">Save As New</button>
                     <button class="btn btn-sm btn-primary" id="btn-trip-save-open-editor" type="button" title="Save as one combined GPX and open immediately in the 2D/3D GPX Editor to fine-tune">✏ Save &amp; Open in Editor</button>
                   </div>
                 </div>
@@ -648,6 +661,7 @@
         <div class="explore-legend">
           <span><i class="legend-dot" style="background:linear-gradient(135deg,#06b6d4,#ec4899,#22c55e);"></i> Discovered</span>
           <span><i class="legend-dot" style="background:#ff6b2b;"></i> In Library</span>
+          <span class="muted" title="Right-click anywhere on the map for Street View, directions, coordinates, and planning">Right-click map: Street View &amp; more</span>
         </div>
         <div class="sat-date-badge hidden" id="explore-sat-date-badge"></div>
         <div class="weather-card hidden" id="explore-weather-card"></div>
@@ -1260,16 +1274,17 @@
 
       <div class="editor-save-bar">
         <div class="field field-grow" style="min-width:240px;">
-          <label for="editor-new-name">New Trail Name (must differ from original filename)</label>
+          <label for="editor-new-name">Trail Name (Save overwrites this trail; Save As needs a different name)</label>
           <input type="text" id="editor-new-name" placeholder="Enter a new trail name..." />
           <div class="small" id="editor-name-warn" style="color:#fca5a5; display:none;">
-            Cannot use the same filename as the original downloaded trail.
+            Save As cannot use the same filename as the original trail — use Save to overwrite it.
           </div>
         </div>
         <label class="small muted editor-enrich-label" for="ed-enrich-elevation">
           <input type="checkbox" id="ed-enrich-elevation" checked /> Enrich elevation on save
         </label>
-        <button class="btn btn-primary" id="btn-ed-save" type="button">💾 Save as New GPX</button>
+        <button class="btn btn-primary" id="btn-ed-save" type="button" title="Overwrite this trail in My Trails (previous version kept as .bak)">💾 Save</button>
+        <button class="btn" id="btn-ed-save-as" type="button" title="Save edits as a separate new trail in My Trails">Save As New GPX</button>
       </div>
     </div>
   </div>
@@ -1623,6 +1638,7 @@
     <button type="button" class="ctx-item" data-act="plan-existing">🧳 Add Area to Existing Trip</button>
     <button type="button" class="ctx-item" data-act="copy-coords">📍 Copy Coordinates</button>
     <button type="button" class="ctx-item" data-act="drive-here">🚗 Driving Directions</button>
+    <button type="button" class="ctx-item" data-act="street-view" title="Open Google Street View at this spot in a new tab">👀 Street View Here</button>
   </div>
 
   <!-- TRIP PLANNING MAP RIGHT-CLICK CONTEXT MENU -->

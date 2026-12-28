@@ -356,6 +356,77 @@ def ingest_gpx_bytes(
     return IngestResult(status="imported", message=message, trail=saved)
 
 
+def replace_trail_gpx_bytes(
+    trail_id: int, data: bytes, override_name: str | None = None
+) -> IngestResult:
+    """Overwrite an existing library trail's GPX in place (editor Save).
+
+    Identity is preserved: same trail id, file path, source/provenance,
+    rating and notes. The previous file is kept as ``<name>.gpx.bak`` and
+    restored if the DB update fails. Refuses when the new content is an
+    exact duplicate of a *different* trail (sha256 is UNIQUE) rather
+    than silently merging two library items.
+    """
+    existing = get_trail_by_id(trail_id, include_geojson=False)
+    if not existing:
+        return IngestResult(status="error", message="Trail not found")
+    path = Path(existing["file_path"])
+    if not path.exists():
+        return IngestResult(status="error", message="GPX file missing on disk")
+    try:
+        parsed = parse_gpx_bytes(
+            data=data,
+            fallback_name=existing["filename"],
+            override_name=override_name or existing["name"],
+        )
+    except Exception as exc:
+        return IngestResult(status="error", message=f"Invalid GPX: {exc}")
+    with _INGEST_DB_LOCK:
+        conflict = get_trail_by_sha256(parsed.sha256)
+        if conflict and int(conflict["id"]) != int(trail_id):
+            return IngestResult(
+                status="duplicate_exact",
+                message=f"Exact duplicate of '{conflict['name']}'",
+                duplicate_of=conflict,
+            )
+        record = {
+            "name": override_name or existing["name"],
+            "filename": existing["filename"],
+            "country": existing["country"],
+            "state": existing["state"],
+            "sha256": parsed.sha256,
+            "distance_km": parsed.distance_km,
+            "elevation_gain_m": parsed.elevation_gain_m,
+            "elevation_loss_m": parsed.elevation_loss_m,
+            "route_type": parsed.route_type,
+            "gpx_date": parsed.gpx_date or existing.get("gpx_date") or "",
+            "min_lat": parsed.min_lat,
+            "max_lat": parsed.max_lat,
+            "min_lon": parsed.min_lon,
+            "max_lon": parsed.max_lon,
+            "center_lat": parsed.center_lat,
+            "center_lon": parsed.center_lon,
+            "start_lat": parsed.start_lat,
+            "start_lon": parsed.start_lon,
+            "end_lat": parsed.end_lat,
+            "end_lon": parsed.end_lon,
+            "point_count": parsed.point_count,
+            "geojson": parsed.geojson_str,
+        }
+        atomic_replace_with_backup(path, data)
+        try:
+            update_trail_from_scan(trail_id, record)
+        except Exception:
+            restore_from_backup(path)
+            raise
+    saved = get_trail_by_id(trail_id, include_geojson=False)
+    return IngestResult(
+        status="updated",
+        message=f"Updated '{record['name']}' in place (previous version kept as {path.name}.bak)",
+        trail=saved,
+    )
+
+
 def _parse_local_file(gpx_file: Path) -> tuple[Path, Any, tuple[str, str]] | None:
     try:
         data = gpx_file.read_bytes()

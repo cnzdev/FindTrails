@@ -545,6 +545,19 @@ input:focus, select:focus {
   cursor: grabbing;
 }
 
+.ed-seg-endpoint {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1.5px solid #fff;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.ed-seg-endpoint.start { background: #22c55e; color: #052e12; }
+.ed-seg-endpoint.end { background: #ef4444; color: #fff; }
+.ed-seg-endpoint.connector { background: #c084fc; color: #2e1065; }
+
 .ed-wpt-marker {
   background: #f59e0b;
   color: #0f1419;
@@ -3135,6 +3148,10 @@ input[type="checkbox"] { width: 16px; height: 16px; flex-shrink: 0; }
 .trip-map-wrap.hidden { display: none; }
 .trip-map { flex: 1; height: 100%; min-height: 260px; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
 .trip-map-overlay-controls { position: absolute; top: 10px; left: 10px; z-index: 4; display: flex; gap: 6px; }
+.trip-map-resize { height: 14px; margin-top: 2px; cursor: ns-resize; border-radius: 4px; position: relative; touch-action: none; }
+.trip-map-resize::after { content: ""; position: absolute; left: 50%; top: 5px; width: 56px; height: 4px; margin-left: -28px; border-radius: 2px; background: var(--border); }
+.trip-map-resize:hover::after, .trip-map-resize:focus-visible::after { background: var(--accent, #38bdf8); }
+.trip-map-resize:focus-visible { outline: 2px solid var(--accent, #38bdf8); outline-offset: 1px; }
 .trip-map-legend { position: absolute; bottom: 10px; left: 10px; z-index: 4; display: flex; gap: 10px; flex-wrap: wrap; padding: 4px 9px; border-radius: 6px; font-size: 11.5px; background: rgba(11, 17, 22, 0.84); border: 1px solid var(--border); pointer-events: none; }
 .trip-workspace-resizer { width: 10px; flex-shrink: 0; cursor: col-resize; display: flex; align-items: center; justify-content: center; user-select: none; touch-action: none; position: relative; }
 .trip-workspace-resizer .trip-resizer-grip { width: 3px; height: 42px; border-radius: 999px; background: var(--border); transition: background 0.15s, height 0.15s, width 0.15s; }
@@ -3183,6 +3200,11 @@ input[type="checkbox"] { width: 16px; height: 16px; flex-shrink: 0; }
 .trip-connector-leg.leg-blocked.selected { border-color: #f87171; box-shadow: 0 0 0 1px rgba(248, 113, 113, 0.55); }
 .trip-connector-leg.leg-cap { border-color: rgba(251, 191, 36, 0.5); background: rgba(69, 39, 8, 0.32); }
 .trip-connector-leg.leg-cap.selected { border-color: #fbbf24; box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.55); }
+.connector-variant-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
+.connector-variant-chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 999px; border: 1.5px solid var(--border); background: rgba(11, 17, 22, 0.45); color: inherit; font-size: 11px; cursor: pointer; }
+.connector-variant-chip:hover { filter: brightness(1.25); }
+.connector-variant-chip.selected { background: rgba(255, 255, 255, 0.14); font-weight: 600; box-shadow: 0 0 0 1px currentColor inset; }
+.connector-variant-chip.deduped { cursor: default; opacity: 0.65; border-style: dashed; }
 .mini-tag.rev-tag { background: rgba(250, 204, 21, 0.16); color: #fde047; border: 1px solid rgba(250, 204, 21, 0.45); }
 .mini-tag.cut-tag { background: rgba(34, 211, 238, 0.16); color: #67e8f9; border: 1px solid rgba(34, 211, 238, 0.45); }
 .mini-tag.conn-tag { background: rgba(192, 132, 252, 0.18); color: #e9d5ff; border: 1px solid rgba(192, 132, 252, 0.52); }
@@ -3211,6 +3233,9 @@ input[type="checkbox"] { width: 16px; height: 16px; flex-shrink: 0; }
 .trip-picker-list { max-height: 46vh; overflow-y: auto; }
 .trip-picker-already { opacity: 0.55; }
 .mini-tag.trip-badge { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.45); }
+@media (min-width: 901px) {
+  .trip-map-resize { display: none; }
+}
 @media (max-width: 900px) {
   .trips-layout.trip-detail-active { overflow-y: auto; }
   #trip-detail-view { flex: none; }
@@ -3218,7 +3243,7 @@ input[type="checkbox"] { width: 16px; height: 16px; flex-shrink: 0; }
   .trip-workspace-resizer { display: none; }
   .trip-right-pane { width: 100% !important; max-width: none; min-width: 0; overflow-y: visible; }
   .trip-area-panel { max-height: 320px; }
-  .trip-map { height: 320px; flex: none; }
+  .trip-map { height: var(--trip-map-height, 390px); flex: none; }
 }
 
 /* ==================== LOADING STATES (perceived perf) =============   Spinner + skeleton shells shown on the click itself for slow opens
@@ -3361,3 +3386,22 @@ input[type="checkbox"] { width: 16px; height: 16px; flex-shrink: 0; }
 .device-course-badge { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
 .device-course-badge.warn { color: #f59e0b; border-color: #f59e0b; }
 .device-course-badge.ok { color: #22c55e; border-color: #22c55e; }
+
+/* Share link + QR dialog (issue #5) */
+.share-link-overlay { position: fixed; inset: 0; z-index: 1700; background: rgba(2,6,23,0.62); display: flex; align-items: center; justify-content: center; padding: 16px; }
+.share-link-dialog { background: var(--panel, #111827); color: var(--text, #e2e8f0); border: 1px solid var(--border, #334155); border-radius: 12px; max-width: 440px; width: 100%; padding: 18px; box-shadow: 0 20px 50px rgba(0,0,0,0.55); }
+.share-link-dialog h3 { margin: 0 0 6px; }
+.share-link-file { color: var(--muted, #94a3b8); font-size: 12px; margin: 0 0 10px; overflow-wrap: anywhere; }
+.share-link-consent p { font-size: 13px; line-height: 1.45; }
+.share-link-consent select { margin-left: 6px; padding: 4px 6px; }
+.share-link-result { text-align: center; }
+.share-link-qr { width: 220px; height: 220px; background: #fff; border-radius: 8px; padding: 6px; }
+.share-link-urlrow { display: flex; gap: 8px; margin-top: 12px; }
+.share-link-url { flex: 1; min-width: 0; padding: 7px 9px; border-radius: 7px; border: 1px solid var(--border, #334155); background: var(--bg, #0b1116); color: inherit; }
+.share-link-meta { font-size: 12px; color: var(--muted, #94a3b8); }
+.share-link-error { color: #f87171; font-size: 13px; }
+.share-link-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.share-link-dialog .hidden { display: none; }
+
+.share-link-btnrow { display: flex; gap: 8px; justify-content: center; margin-top: 10px; flex-wrap: wrap; }
+.share-link-hint { font-size: 12px; color: var(--muted, #94a3b8); }

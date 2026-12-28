@@ -238,11 +238,71 @@ def init_db() -> None:
                 summary TEXT NOT NULL DEFAULT '',
                 warnings_json TEXT NOT NULL DEFAULT '[]',
                 geojson TEXT NOT NULL DEFAULT '',
+                search_south REAL,
+                search_north REAL,
+                search_west REAL,
+                search_east REAL,
+                search_cell_m REAL,
+                search_rows INTEGER,
+                search_cols INTEGER,
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (trip_id, leg_index)
             )
             """
         )
+        tc_cols = {r["name"] for r in conn.execute("PRAGMA table_info(trip_connectors)").fetchall()}
+        for col_name, col_ddl in (
+            ("search_south", "REAL"),
+            ("search_north", "REAL"),
+            ("search_west", "REAL"),
+            ("search_east", "REAL"),
+            ("search_cell_m", "REAL"),
+            ("search_rows", "INTEGER"),
+            ("search_cols", "INTEGER"),
+        ):
+            if col_name not in tc_cols:
+                conn.execute(f"ALTER TABLE trip_connectors ADD COLUMN {col_name} {col_ddl}")
+
+        # Labeled cost-profile variants per connector leg (issue #3).
+        # trip_connectors remains the SELECTED route mirror so totals/GPX
+        # keep reading one row per leg; variants carry every profile.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS trip_connector_variants (
+                trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+                leg_index INTEGER NOT NULL,
+                profile TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'ok',
+                distance_km REAL NOT NULL DEFAULT 0,
+                elevation_gain_m REAL NOT NULL DEFAULT 0,
+                elevation_loss_m REAL NOT NULL DEFAULT 0,
+                max_grade_pct REAL NOT NULL DEFAULT 0,
+                on_network_pct REAL NOT NULL DEFAULT 0,
+                summary TEXT NOT NULL DEFAULT '',
+                warnings_json TEXT NOT NULL DEFAULT '[]',
+                geojson TEXT NOT NULL DEFAULT '',
+                deduped_into TEXT NOT NULL DEFAULT '',
+                selected INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (trip_id, leg_index, profile)
+            )
+            """
+        )
+        # Backfill legacy single-route legs as the Balanced selected variant.
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO trip_connector_variants (
+                trip_id, leg_index, profile, status, distance_km,
+                elevation_gain_m, elevation_loss_m, max_grade_pct,
+                on_network_pct, summary, warnings_json, geojson,
+                deduped_into, selected, updated_at)
+            SELECT trip_id, leg_index, 'balanced', status, distance_km,
+                   elevation_gain_m, elevation_loss_m, max_grade_pct,
+                   on_network_pct, summary, warnings_json, geojson,
+                   '', 1, updated_at FROM trip_connectors
+            """
+        )
+
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS gpx_health (
@@ -364,6 +424,17 @@ def get_trails_by_ids(
                 result[row["id"]] = _row_to_dict(
                     row, include_geojson=include_geojson)
     return result
+
+
+def get_trail_by_source(source: str, source_id: str) -> dict[str, Any] | None:
+    """Most recent trail saved from a provenance key (e.g. a trip plan)."""
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT * FROM trails WHERE source = ? AND source_id = ? "
+            "ORDER BY id DESC LIMIT 1",
+            (source, source_id),
+        ).fetchone()
+        return _row_to_dict(row, include_geojson=False) if row else None
 
 
 def get_existing_source_ids(source: str) -> set[str]:

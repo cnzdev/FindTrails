@@ -253,3 +253,76 @@ def test_avoid_highways_allows_crossing_at_real_street_intersection() -> None:
     res = solve_connector_on_data(start, end, rules, osm_elements=osm)
     assert res.status == "ok"
     assert res.on_network_pct >= 90.0
+
+
+def _way(wid, nodes, tags):
+    return {"type": "way", "id": wid, "nodes": nodes, "tags": tags}
+
+
+def test_city_connector_crosses_arterial_private_streets_and_wash() -> None:
+    """Phoenix regression (Echo Canyon -> Piestewa): a public residential
+    street crossing a primary arterial, private gated-community streets, a
+    fence line, and an intermittent desert wash must route on-network even
+    with avoid_highways on and off-trail off. Previously private streets and
+    washes were leak-proof walls and the arterial could only be crossed at
+    mapped crosswalks, sealing city blocks."""
+    lat = 33.500
+    nodes = []
+    nid = 0
+
+    def node(la, lo, tags=None):
+        nonlocal nid
+        nid += 1
+        n = {"type": "node", "id": nid, "lat": la, "lon": lo}
+        if tags:
+            n["tags"] = tags
+        nodes.append(n)
+        return nid
+
+    # East-west public residential street (the connector corridor)
+    street = [node(lat, -111.920 + 0.004 * i) for i in range(11)]
+    els = list(nodes)
+    els.append(_way(1000, street, {"highway": "residential", "name": "E Test St"}))
+    # North-south barriers crossing the street
+    barriers = [
+        ({"highway": "primary", "name": "N Arterial Rd"}, -111.912),
+        ({"highway": "residential", "access": "private"}, -111.908),
+        ({"highway": "service", "access": "private"}, -111.904),
+        ({"barrier": "fence"}, -111.900),
+        ({"waterway": "stream", "intermittent": "yes"}, -111.896),
+        ({"waterway": "stream"}, -111.892),  # perennial: road culvert carves
+        ({"natural": "cliff"}, -111.888),
+    ]
+    for i, (tags, lon) in enumerate(barriers):
+        a = node(33.485, lon)
+        b = node(33.515, lon)
+        els.extend(nodes[-2:])
+        els.append(_way(1100 + i, [a, b], tags))
+    # Private parcel polygon straddling the street
+    poly = [node(33.498, -111.886), node(33.502, -111.886),
+            node(33.502, -111.884), node(33.498, -111.884)]
+    els.extend(nodes[-4:])
+    els.append(_way(1200, poly + [poly[0]],
+                    {"landuse": "residential", "access": "private"}))
+
+    rules = ConnectorRules(activity="hiking", avoid_highways=True, allow_offtrail=False)
+    res = solve_connector_on_data((lat, -111.920), (lat, -111.880), rules, osm_elements=els)
+    assert res.status == "ok", res.summary
+    assert res.on_network_pct >= 85.0
+
+
+def test_perennial_stream_still_blocks_path_under_bridges_only() -> None:
+    # A footpath crossing a perennial stream with no bridge/ford stays blocked.
+    els = [
+        {"type": "node", "id": 1, "lat": 33.485, "lon": -111.900},
+        {"type": "node", "id": 2, "lat": 33.515, "lon": -111.900},
+        _way(100, [1, 2], {"waterway": "stream"}),
+        {"type": "node", "id": 3, "lat": 33.500, "lon": -111.910},
+        {"type": "node", "id": 4, "lat": 33.500, "lon": -111.890},
+        _way(101, [3, 4], {"highway": "path"}),
+    ]
+    rules = ConnectorRules(activity="hiking", allow_offtrail=False,
+                           water_crossing="bridges_only")
+    res = solve_connector_on_data((33.500, -111.910), (33.500, -111.890),
+                                  rules, osm_elements=els)
+    assert res.status == "blocked"

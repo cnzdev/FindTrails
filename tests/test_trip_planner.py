@@ -11,7 +11,6 @@ import gpxpy
 import pytest
 from fastapi.testclient import TestClient
 
-import app.connector as connector_mod
 import app.database as database
 import app.gpx_health as gpx_health
 import app.organizer as organizer
@@ -262,7 +261,9 @@ def test_loop_cut_reversal_connectors_and_superset_gpx_editor_roundtrip(
             warnings=[],
         )
 
-    monkeypatch.setattr("app.trips.compute_connector", _fake_compute)
+    async def _fake_variants(start, end, rules):
+        return [await _fake_compute(start, end, rules)]
+    monkeypatch.setattr("app.trips.compute_connector_variants", _fake_variants)
 
     gen_resp = client.post(
         f"/api/trips/{trip_id}/connectors/generate",
@@ -602,7 +603,10 @@ def test_connector_reverse_promote_to_custom_gpx_and_delete(
             summary="1.12 mi • follows mapped paths • ↗ 164 ft • max 6% grade",
         )
 
-    monkeypatch.setattr("app.trips.compute_connector", _fake_compute)
+    async def _fake_variants(start, end, rules):
+        return [await _fake_compute(start, end, rules)]
+
+    monkeypatch.setattr("app.trips.compute_connector_variants", _fake_variants)
     gen = client.post(f"/api/trips/{trip_id}/connectors/generate", headers=AUTH, json={})
     assert gen.status_code == 200
     assert len(gen.json()["trip"]["connectors"]) == 2

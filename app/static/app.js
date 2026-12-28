@@ -1680,6 +1680,17 @@ function drivingDirectionsUrl(lat, lon) {
   return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${lat},${lon}`)}`;
 }
 
+// Google Maps URL API (official, no key): opens Street View panorama
+// nearest the viewpoint in Google Maps. Link-out only — no embedding,
+// scraping, or imagery redistribution.
+function streetViewUrl(lat, lon) {
+  const la = Math.max(-90, Math.min(90, Number(lat) || 0));
+  let lo = Number(lon) || 0;
+  lo = ((lo + 540) % 360) - 180; // normalize across antimeridian
+  const viewpoint = `${la.toFixed(6)},${lo.toFixed(6)}`;
+  return `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${encodeURIComponent(viewpoint)}`;
+}
+
 function preferredExportFmt() {
   return (state.currentSettings?.preferred_export_format || "gpx").toLowerCase();
 }
@@ -6964,6 +6975,12 @@ function shareMenuModel(opts) {
     enabled: true,
   });
   items.push({
+    id: "link",
+    label: "Share link + QR…",
+    hint: "Upload to a free host, get a link + QR code",
+    enabled: true,
+  });
+  items.push({
     id: "download",
     label: opts.downloadLabel || "Download",
     hint: "Save to your Downloads folder",
@@ -7200,6 +7217,15 @@ async function _runShareAction(action) {
     }
     return;
   }
+  if (action === "link") {
+    const stagedPromise = _shareMenu.stagedPromise;
+    closeShareMenu(true);
+    try {
+      const staged = _shareMenu.staged || (await stagedPromise);
+      openShareLinkDialog(d, staged);
+    } catch (err) { toast(err.message, "err"); }
+    return;
+  }
   closeShareMenu(true);
   try {
     const staged = _shareMenu.staged || (await _shareMenu.stagedPromise);
@@ -7216,6 +7242,145 @@ async function _runShareAction(action) {
     toast(err.message, "err");
   }
   void anchor;
+}
+
+
+/* ---- Share link + QR dialog (issue #5) ----
+   Explicit consent first: uploading GPS data to a third-party free
+   host is never silent. QR is generated locally by the backend
+   (segno); no QR service sees the link. */
+function openShareLinkDialog(descriptor, staged) {
+  document.querySelector(".share-link-overlay")?.remove();
+  const names = staged.share.files.map((f) => f.name).join(", ");
+  const overlay = document.createElement("div");
+  overlay.className = "share-link-overlay";
+  overlay.innerHTML = `
+    <div class="share-link-dialog" role="dialog" aria-modal="true"
+         aria-label="Share link and QR code">
+      <h3>Share link + QR code</h3>
+      <p class="share-link-file">${escapeHtml(descriptor.title)} — ${escapeHtml(names)}</p>
+      <div class="share-link-consent">
+        <p>This uploads the file to <strong>Litterbox</strong> (or Gofile if
+        Litterbox is unavailable), a free third-party host (no account). <strong>Anyone with the link
+        can download it</strong> until it expires — and a GPX file
+        contains GPS coordinates. Only share links with people you
+        trust, and prefer a short expiry for sensitive routes.</p>
+        <label>Link expires after
+          <select class="share-link-expiry">
+            <option value="1">1 hour</option>
+            <option value="12">12 hours</option>
+            <option value="24">24 hours</option>
+            <option value="72" selected>72 hours (3 days)</option>
+          </select>
+        </label>
+      </div>
+      <div class="share-link-result hidden">
+        <img class="share-link-qr" alt="QR code for the download link">
+        <div class="share-link-urlrow">
+          <input class="share-link-url" readonly aria-label="Download link">
+          <button type="button" class="btn btn-sm share-link-copy">Copy link</button>
+        </div>
+        <div class="share-link-btnrow">
+          <button type="button" class="btn btn-sm share-link-copy-qr">Copy QR image</button>
+          <button type="button" class="btn btn-sm share-link-text">Text it</button>
+        </div>
+        <p class="share-link-meta"></p>
+        <p class="share-link-hint"></p>
+      </div>
+      <p class="share-link-error hidden" role="alert"></p>
+      <div class="share-link-actions">
+        <button type="button" class="btn share-link-cancel">Cancel</button>
+        <button type="button" class="btn btn-primary share-link-upload">
+          Upload &amp; create link</button>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey, true); };
+  const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); close(); } };
+  document.addEventListener("keydown", onKey, true);
+  overlay.addEventListener("pointerdown", (e) => { if (e.target === overlay) close(); });
+  overlay.querySelector(".share-link-cancel").addEventListener("click", close);
+  overlay.querySelector(".share-link-upload").focus();
+  overlay.querySelector(".share-link-upload").addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    const errEl = overlay.querySelector(".share-link-error");
+    btn.disabled = true;
+    btn.textContent = "Uploading…";
+    errEl.classList.add("hidden");
+    try {
+      const out = await api(`/api/share/${staged.share.share_id}/link`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          expiry_hours: Number(overlay.querySelector(".share-link-expiry").value),
+          confirm: true,
+        }),
+      });
+      overlay.querySelector(".share-link-consent").classList.add("hidden");
+      const result = overlay.querySelector(".share-link-result");
+      result.classList.remove("hidden");
+      result.querySelector(".share-link-qr").src = out.qr_svg_data_uri;
+      result.querySelector(".share-link-url").value = out.url;
+      result.querySelector(".share-link-meta").textContent =
+        `${out.filename} via ${out.host} · ${out.expiry_label}. ` +
+        "Your friend can scan the QR code or open the link to download.";
+      btn.textContent = "Done";
+      btn.disabled = false;
+      btn.addEventListener("click", close, { once: true });
+      overlay.querySelector(".share-link-cancel").classList.add("hidden");
+      const ua = navigator.userAgent || "";
+      const isMac = /Macintosh|Mac OS X/.test(ua);
+      const isWin = /Windows/.test(ua);
+      result.querySelector(".share-link-hint").textContent = isMac
+        ? "On this Mac: “Text it” opens Messages with the link ready to send; or Copy QR image and paste it into iMessage."
+        : isWin
+          ? "On this PC: “Text it” opens Phone Link / your default messaging app with the link ready; or Copy QR image and paste it into a message."
+          : "“Text it” opens your messaging app with the link ready; or Copy QR image and paste it into a message.";
+      result.querySelector(".share-link-text").addEventListener("click", () => {
+        const body = encodeURIComponent(
+          `${descriptor.title} — download the GPX here (${out.expiry_label.toLowerCase()}): ${out.url}`);
+        // macOS Messages handles sms:&body= ; Windows routes sms: to
+        // Phone Link / default messaging app. No recipient prefilled.
+        window.location.href = isMac ? `sms:&body=${body}` : `sms:?&body=${body}`;
+      });
+      result.querySelector(".share-link-copy-qr").addEventListener("click", async () => {
+        try {
+          const img = result.querySelector(".share-link-qr");
+          const canvas = document.createElement("canvas");
+          canvas.width = 440; canvas.height = 440;
+          const ctx2d = canvas.getContext("2d");
+          ctx2d.fillStyle = "#ffffff"; ctx2d.fillRect(0, 0, 440, 440);
+          ctx2d.drawImage(img, 0, 0, 440, 440);
+          const blob = await new Promise((res) => canvas.toBlob(res, "image/png"));
+          if (!blob || !navigator.clipboard || typeof ClipboardItem === "undefined") {
+            throw new Error("clipboard image unsupported");
+          }
+          await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+          toast("QR image copied — paste it into Messages or mail.", "ok");
+        } catch {
+          const a = document.createElement("a");
+          a.href = out.qr_svg_data_uri;
+          a.download = "findtrails-share-qr.svg";
+          a.click();
+          toast("Copying images isn't supported here — QR downloaded instead.", "warn");
+        }
+      });
+      result.querySelector(".share-link-copy").addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(out.url);
+          toast("Link copied.", "ok");
+        } catch {
+          result.querySelector(".share-link-url").select();
+          toast("Copy failed — link selected, press Ctrl/Cmd+C.", "warn");
+        }
+      });
+    } catch (err) {
+      errEl.textContent = `${err.message} You can still use Copy file or Download from the Share menu.`;
+      errEl.classList.remove("hidden");
+      btn.disabled = false;
+      btn.textContent = "Try again";
+    }
+  });
 }
 
 /* ---- Share descriptors per surface ---- */
@@ -9321,6 +9486,32 @@ function renderEditorGeometry(opts) {
     });
     editorWptMarkers.push(m);
   });
+
+  // Per-segment start/end markers following the *trimmed* geometry, so
+  // each constituent trail/connector in a combined plan keeps its own
+  // labeled endpoints while merging/trimming (waypoint pins alone stay
+  // at their pre-trim spots).
+  const _trimmedSegs = getTrimmedEditorSegments();
+  const _trimmedOrigins = getTrimmedOrigins();
+  _trimmedSegs.forEach((seg, sIdx) => {
+    if (!seg || seg.length < 2) return;
+    const origin = _trimmedOrigins[sIdx] || "original";
+    const kind = origin === "connector" ? "Connector" : "Trail";
+    const ends = [
+      { pt: seg[0], cls: "start", text: `▶ ${kind} ${sIdx + 1} start` },
+      { pt: seg[seg.length - 1], cls: "end", text: `■ ${kind} ${sIdx + 1} end` },
+    ];
+    for (const e of ends) {
+      const el = document.createElement("div");
+      el.className = `ed-seg-endpoint ${origin === "connector" ? "connector" : e.cls}`;
+      el.textContent = e.text;
+      el.title = `${e.text} (${origin} segment)`;
+      const m = new maplibregl.Marker({ element: el, draggable: false, offset: [0, e.cls === "start" ? -14 : 14] })
+        .setLngLat([e.pt.lon, e.pt.lat])
+        .addTo(editorMap);
+      editorWptMarkers.push(m);
+    }
+  });
 }
 
 function _positionEditorWaypointPopover(wIdx) {
@@ -9475,11 +9666,15 @@ function validateEditorNewName() {
   const input = document.getElementById("editor-new-name");
   const warn = document.getElementById("editor-name-warn");
   const saveBtn = document.getElementById("btn-ed-save");
+  const saveAsBtn = document.getElementById("btn-ed-save-as");
   const val = input.value.trim().toLowerCase();
   const origStem = (editorOriginal?.original_filename || "").replace(/\.gpx$/i, "").trim().toLowerCase();
   const conflict = !val || val === origStem || `${val}.gpx` === (editorOriginal?.original_filename || "").toLowerCase();
   warn.style.display = val && conflict ? "block" : "none";
-  saveBtn.disabled = conflict;
+  // Save overwrites this trail (same name is fine); only Save As
+  // requires a name that differs from the original filename.
+  if (saveBtn) saveBtn.disabled = !editorOriginal;
+  if (saveAsBtn) saveAsBtn.disabled = conflict;
 }
 
 let editorFreehandDrawing = false;
@@ -10209,11 +10404,11 @@ window.openGpxEditor = async (trailId) => {
     closeEditorWaypointPopover();
 
     document.getElementById("editor-subtitle").textContent =
-      `Source: ${data.original_filename} (${data.country} / ${data.state})${data.gpx_date ? ` • 📅 ${data.gpx_date}` : ""} — original file is protected` +
+      `Source: ${data.original_filename} (${data.country} / ${data.state})${data.gpx_date ? ` • 📅 ${data.gpx_date}` : ""} — Save overwrites it (.bak kept), Save As makes a copy` +
       (data.downsample_notice ? ` • ⚠ ${data.downsample_notice}` : "") +
       ((data.dropped_data_warnings || []).length
         ? ` • ⚠ ${data.dropped_data_warnings.join("; ")}` : "");
-    document.getElementById("editor-new-name").value = `${data.name} (Edited)`;
+    document.getElementById("editor-new-name").value = data.name;
     syncEditorTrimSliders({ reset: true });
     _updateEditorUndoButtons();
     validateEditorNewName();
@@ -10701,7 +10896,28 @@ document.getElementById("btn-ed-reset").addEventListener("click", () => {
   toast("Reset edits to original");
 });
 
-document.getElementById("btn-ed-save").addEventListener("click", async () => {
+function _syncPlanMarkerWaypoints() {
+  // Combined-plan boundary markers (Start #1 / Trail #n Start|End /
+  // Connector a->b Start / Finish) must follow trimming/merging:
+  // snap each to the nearest trimmed segment endpoint before saving.
+  const planMarker = /^(Start #\d+|Trail #\d+ (Start|End)|Connector \d+->\d+ Start|Finish):?/;
+  const ends = [];
+  for (const seg of getTrimmedEditorSegments()) {
+    if (seg.length >= 2) ends.push(seg[0], seg[seg.length - 1]);
+  }
+  if (!ends.length) return;
+  for (const wp of editorWaypoints) {
+    if (!planMarker.test(wp.name || "")) continue;
+    let best = null, bestD = Infinity;
+    for (const pt of ends) {
+      const d = Math.hypot(pt.lat - wp.lat, pt.lon - wp.lon);
+      if (d < bestD) { bestD = d; best = pt; }
+    }
+    if (best && bestD < 0.05) { wp.lat = best.lat; wp.lon = best.lon; wp.ele = best.ele ?? wp.ele; }
+  }
+}
+
+async function _saveEditorTrail(mode) {
   if (!editorOriginal) return;
   const newName = document.getElementById("editor-new-name").value.trim();
   if (editorDraftSeg.length === 1) {
@@ -10725,7 +10941,11 @@ document.getElementById("btn-ed-save").addEventListener("click", async () => {
       return; // cancel: nothing mutated
     }
   }
-  const btn = document.getElementById("btn-ed-save");
+  if (mode === "overwrite" &&
+      !confirm(`Save changes over "${editorOriginal.name}" in My Trails? ` +
+        "The previous version is kept as a .bak file.")) return;
+  _syncPlanMarkerWaypoints();
+  const btn = document.getElementById(mode === "overwrite" ? "btn-ed-save" : "btn-ed-save-as");
   if (!_setBtnBusy(btn, true,
     document.getElementById("ed-enrich-elevation")?.checked
       ? "Saving & Enriching…" : "Saving…")) return;
@@ -10745,22 +10965,36 @@ document.getElementById("btn-ed-save").addEventListener("click", async () => {
             ? editorOriginal.segment_track_indexes
             : undefined,
         enrich_elevation: document.getElementById("ed-enrich-elevation")?.checked ?? true,
+        mode,
       }),
     });
     const eleMissing = Number(res.elevation_missing || 0);
     if (eleMissing > 0 || res.warning) {
       const detail = res.warning ||
         `${eleMissing} point(s) still missing elevation after enrichment.`;
-      toast(`Saved new GPX: ${res.message} — Warning: ${detail}`, "warn");
+      toast(`${mode === "overwrite" ? "Saved" : "Saved new GPX"}: ${res.message} — Warning: ${detail}`, "warn");
     } else {
-      toast(`Saved new GPX: ${res.message}`);
+      toast(`${mode === "overwrite" ? "Saved" : "Saved new GPX"}: ${res.message}`);
     }
     _editorCleanSnapshot = _editorSnapshot();
     const pendingTripEdit = typeof tripsState !== "undefined" ? tripsState.editingMemberContext : null;
-    closeEditorModal();
+    if (mode === "overwrite") {
+      // Stay in the editor improving the same plan; identity updated.
+      if (res.trail?.name) {
+        editorOriginal.name = res.trail.name;
+        document.getElementById("editor-new-name").value = res.trail.name;
+      }
+      validateEditorNewName();
+    } else {
+      closeEditorModal();
+    }
     refreshLibrary();
     if (pendingTripEdit && res.trail?.id && tripsState.current?.id === pendingTripEdit.tripId) {
-      await _applyTripTrailEditedReplacement(pendingTripEdit, Number(res.trail.id), res.trail.name || newName);
+      if (mode === "overwrite" && Number(res.trail.id) === Number(pendingTripEdit.trailId)) {
+        openTrip(pendingTripEdit.tripId, { preserveSelection: true, fitMap: false });
+      } else {
+        await _applyTripTrailEditedReplacement(pendingTripEdit, Number(res.trail.id), res.trail.name || newName);
+      }
     }
   } catch (err) {
     toast(`Save failed: ${err.message}`, "err");
@@ -10768,7 +11002,9 @@ document.getElementById("btn-ed-save").addEventListener("click", async () => {
     _setBtnBusy(btn, false);
     validateEditorNewName();
   }
-});
+}
+document.getElementById("btn-ed-save").addEventListener("click", () => _saveEditorTrail("overwrite"));
+document.getElementById("btn-ed-save-as").addEventListener("click", () => _saveEditorTrail("as_new"));
 
 /* ==================== DEVICE TRAILS SYNC MODAL ==================== */
 let deviceScannedTrails = [];
@@ -13312,6 +13548,7 @@ function hideMapContextMenu() {
 
 function attachMapContextMenu(targetMap, mode) {
   if (!targetMap) return;
+  if (mode === "trip" && typeof _attachTripMapContextMenu === "function") return;
   const canvas = targetMap.getCanvas();
   let rightDownPt = null;
 
@@ -13338,6 +13575,9 @@ function attachMapContextMenu(targetMap, mode) {
 
     const menu = document.getElementById("map-context-menu");
     if (!menu) return;
+    menu.querySelector('[data-act="box-zoom"]')?.classList.toggle("hidden", mode === "trip");
+    const resetBtn = menu.querySelector('[data-act="reset-view"]');
+    if (resetBtn) resetBtn.textContent = mode === "trip" ? "⛶ Fit Whole Plan" : "🌐 Reset View (Globe)";
     menu.classList.remove("hidden");
     const mw = menu.offsetWidth || 190;
     const mh = menu.offsetHeight || 170;
@@ -13362,14 +13602,16 @@ document.getElementById("map-context-menu").addEventListener("click", async (e) 
   } else if (act === "zoom-out") {
     m.easeTo({ center: lngLat, zoom: Math.max(1.5, m.getZoom() - 1.5), duration: motionDuration(320) });
   } else if (act === "box-zoom") {
-    document.getElementById("btn-trip-box-zoom")?.click();
+    const bzBtn = document.getElementById(
+      mode === "trip" ? "btn-trip-box-zoom" : mode === "explore" ? "btn-explore-box-zoom" : "btn-box-zoom"
+    );
+    if (bzBtn) bzBtn.click();
   } else if (act === "toggle-terrain") {
     document.getElementById("btn-trip-terrain")?.click();
-  } else if (act === "box-zoom") {
-    const bzBtn = document.getElementById(mode === "explore" ? "btn-explore-box-zoom" : "btn-box-zoom");
-    if (bzBtn) bzBtn.click();
   } else if (act === "reset-view") {
-    if (mode === "explore") {
+    if (mode === "trip") {
+      renderTripMap(true);
+    } else if (mode === "explore") {
       if (exploreIsTerrain) {
         exploreIsTerrain = false;
         const tBtn = document.getElementById("btn-explore-terrain");
@@ -13424,6 +13666,8 @@ document.getElementById("map-context-menu").addEventListener("click", async (e) 
     }
   } else if (act === "drive-here") {
     window.open(drivingDirectionsUrl(lngLat.lat, lngLat.lng), "_blank", "noopener");
+  } else if (act === "street-view") {
+    window.open(streetViewUrl(lngLat.lat, lngLat.lng), "_blank", "noopener");
   }
 });
 
@@ -14016,8 +14260,8 @@ const tripsState = {
   mapPopup: null,
   isBoxZoom: false,
   setBoxZoom: null,
-  isTerrain3D: false,
   basemap: "topo",
+  terrain3d: false,
   selectedTrailId: null,
   selectedConnectorLeg: null,
   memberships: {}, // trail_id -> [trip names], for the My Trails badge
@@ -14034,9 +14278,18 @@ const tripsState = {
   restoredPlannerState: null,
   pendingRestoredView: null,
   connectorBusy: false,
+  activeCorridors: [], // [{leg_index, corridor}] outlined while generating
   saveCombinedBusy: false,
 };
 const TRIP_DAY_COLORS = ["#ff6b2b", "#38bdf8", "#4ade80", "#f472b6", "#facc15", "#a78bfa", "#2dd4bf", "#fb923c"];
+// Connector profile variants: distinct color per profile, name always shown
+// alongside (never color-alone). Balanced keeps the purple connector identity.
+const CONNECTOR_PROFILE_META = {
+  balanced: { label: "Balanced", color: "#c084fc" },
+  shortest: { label: "Shortest", color: "#38bdf8" },
+  least_climb: { label: "Least climb", color: "#4ade80" },
+  most_mapped: { label: "Most mapped", color: "#fbbf24" },
+};
 const CONNECTOR_ACTIVITY_PRESETS = {
   hiking: { max_grade_pct: 35, allow_offtrail: true },
   bike: { max_grade_pct: 20, allow_offtrail: false },
@@ -14409,6 +14662,25 @@ function _tripConnectorLegHtml(trip, conn, legIdx, legLabel = "") {
        <button class="btn btn-sm btn-ghost" type="button" data-trip-action="edit-connector" data-leg="${Number(legIdx)}" title="Save as a custom GPX in the plan and open in the 2D/3D GPX Editor">✏ Edit</button>
        <button class="btn btn-sm btn-ghost" type="button" data-trip-action="reverse-connector" data-leg="${Number(legIdx)}" title="Reverse this connector's direction">⇄</button>`
     : "";
+  const variants = Array.isArray(conn.variants) ? conn.variants : [];
+  const chips = variants.length > 1 ? `<div class="connector-variant-chips" role="group" aria-label="Connector route options for leg ${legIdx + 1} to ${legIdx + 2}">` +
+    variants.map((v) => {
+      const meta = CONNECTOR_PROFILE_META[v.profile] || { label: v.profile_label || v.profile, color: "#c084fc" };
+      const dot = `<i class="legend-dot" style="background:${meta.color};"></i>`;
+      if (v.status === "deduped") {
+        const into = CONNECTOR_PROFILE_META[v.deduped_into]?.label || v.deduped_into;
+        return `<span class="connector-variant-chip deduped" title="${escapeHtml(meta.label)} found the same route as ${escapeHtml(into)}">${dot}${escapeHtml(meta.label)} <span class="muted">= ${escapeHtml(into)}</span></span>`;
+      }
+      if (v.status !== "ok") {
+        return `<span class="connector-variant-chip deduped" title="${escapeHtml(v.summary || v.status)}">${dot}${escapeHtml(meta.label)} <span class="muted">blocked</span></span>`;
+      }
+      const stats = `${fmtDist(v.distance_km)} • ↗ ${fmtElev(v.elevation_gain_m)} • max ${Math.round(v.max_grade_pct || 0)}% • ${Math.round(v.on_network_pct || 0)}% mapped`;
+      return `<button type="button" class="connector-variant-chip ${v.selected ? "selected" : ""}"
+        data-trip-action="select-connector-variant" data-leg="${Number(legIdx)}" data-profile="${escapeHtml(v.profile)}"
+        aria-pressed="${v.selected ? "true" : "false"}"
+        title="${escapeHtml(meta.label)}: ${escapeHtml(stats)}${v.selected ? " (selected — used in totals and GPX)" : " — click to use this route"}"
+        style="border-color:${meta.color};">${dot}<strong>${escapeHtml(meta.label)}</strong> <span>${escapeHtml(stats)}</span>${v.selected ? " ✓" : ""}</button>`;
+    }).join("") + `</div>` : "";
   return `
     <div class="trip-connector-leg ${cls} ${isSel ? "selected" : ""}" data-connector-leg="${Number(legIdx)}" role="button" tabindex="0" title="Click to highlight and locate Connector ${escapeHtml(tag)} on the map">
       <div>
@@ -14416,6 +14688,7 @@ function _tripConnectorLegHtml(trip, conn, legIdx, legLabel = "") {
         <span class="muted small">(${escapeHtml(fromName)} → ${escapeHtml(toName)})</span>
         ${statsHtml}
         <div class="muted small">${escapeHtml(conn.summary || "")}</div>
+        ${chips}
         ${warnTxt}
       </div>
       <div class="trip-connector-leg-actions">
@@ -14516,17 +14789,30 @@ function _ensureTripMap() {
           maxzoom: 18,
           attribution: "Tiles © Esri",
         },
+        osm: {
+          type: "raster",
+          tiles: ["/api/tiles/osm/{z}/{x}/{y}.png"],
+          tileSize: 256,
+          maxzoom: 19,
+          attribution: "© OpenStreetMap",
+        },
       },
       layers: [
-        { id: "trip-topo", type: "raster", source: "topo", layout: { visibility: tripsState.basemap === "satellite" ? "none" : "visible" } },
+        { id: "trip-topo", type: "raster", source: "topo", layout: { visibility: tripsState.basemap === "topo" ? "visible" : "none" } },
         { id: "trip-satellite", type: "raster", source: "satellite", layout: { visibility: tripsState.basemap === "satellite" ? "visible" : "none" } },
+        { id: "trip-osm", type: "raster", source: "osm", layout: { visibility: tripsState.basemap === "osm" ? "visible" : "none" } },
       ],
     },
     center: [-98.5, 39.5],
     zoom: 3,
     maxPitch: 78,
   });
-  tripsState.map.addControl(new maplibregl.NavigationControl({ showCompass: true }), "top-right");
+  tripsState.map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
+  tripsState.map.addControl(new maplibregl.ScaleControl({ unit: "imperial" }), "bottom-right");
+  tripsState.map.addControl(new maplibregl.FullscreenControl(), "top-right");
+  tuneMapScrollZoom(tripsState.map);
+  attachMapContextMenu(tripsState.map, "trip");
+  attachCameraFloorGuard(tripsState.map, () => tripsState.terrain3d);
   tripsState.map.on("load", () => {
     tripsState.mapLoaded = true;
     tripsState.map.addSource("trip-terrain-dem", {
@@ -14535,8 +14821,47 @@ function _ensureTripMap() {
       tileSize: 256,
       maxzoom: 15,
       encoding: "terrarium",
+      attribution: "Elevation: Terrarium / AWS Terrain Tiles",
     });
-    attachCameraFloorGuard(tripsState.map, () => tripsState.isTerrain3D);
+    // Real connector search corridor (one outline per leg, no chunks):
+    // Explore scan-tile style while searching, faint searched-area after.
+    tripsState.map.addSource("trip-corridors", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+    tripsState.map.addLayer({
+      id: "trip-corridors-fill", filter: ["==", ["geometry-type"], "Polygon"], type: "fill", source: "trip-corridors",
+      paint: {
+        "fill-color": "#facc15",
+        "fill-opacity": ["case", ["==", ["get", "active"], 1], 0.11, 0.04],
+      },
+    });
+    tripsState.map.addLayer({
+      id: "trip-corridors-casing", filter: ["==", ["geometry-type"], "Polygon"], type: "line", source: "trip-corridors",
+      paint: {
+        "line-color": "#0b1116", "line-width": 4.0,
+        "line-opacity": ["case", ["==", ["get", "active"], 1], 0.65, 0.35],
+      },
+    });
+    tripsState.map.addLayer({
+      id: "trip-corridors-outline", filter: ["==", ["geometry-type"], "Polygon"], type: "line", source: "trip-corridors",
+      paint: {
+        "line-color": "#facc15", "line-width": 2.4,
+        "line-opacity": ["case", ["==", ["get", "active"], 1], 0.95, 0.45],
+        "line-dasharray": [2, 2],
+      },
+    });
+    tripsState.map.addLayer({
+      id: "trip-corridors-label", type: "symbol", source: "trip-corridors", filter: ["==", ["geometry-type"], "Point"],
+      layout: {
+        "text-field": ["get", "label"],
+        "text-font": ["Noto Sans Regular"], "text-size": 11,
+        "text-anchor": "top-left", "text-offset": [0.4, 0.4],
+        "text-allow-overlap": true,
+      },
+      paint: {
+        "text-color": "#fde68a",
+        "text-halo-color": "#0b1116", "text-halo-width": 1.6,
+        "text-opacity": ["case", ["==", ["get", "active"], 1], 1.0, 0.75],
+      },
+    });
     tripsState.map.addSource("trip-candidates", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     tripsState.map.addLayer({
       id: "trip-candidates-casing", type: "line", source: "trip-candidates",
@@ -14624,15 +14949,22 @@ function _ensureTripMap() {
     tripsState.map.addSource("trip-connectors", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     tripsState.map.addLayer({
       id: "trip-connectors-casing", type: "line", source: "trip-connectors",
-      paint: { "line-color": "#0f1419", "line-width": 5.5, "line-opacity": 0.75 },
+      paint: {
+        "line-color": "#0f1419",
+        "line-width": ["case", ["==", ["get", "selected"], 1], 6.5, 4.0],
+        "line-opacity": ["case", ["==", ["get", "selected"], 1], 0.8, 0.45],
+      },
     });
+    // Every profile variant visible in its own color; selected thicker/full
+    // opacity, unselected thinner/translucent. Selected drawn last (sort key).
     tripsState.map.addLayer({
       id: "trip-connectors-layer", type: "line", source: "trip-connectors",
+      layout: { "line-sort-key": ["get", "selected"] },
       paint: {
-        "line-color": "#c084fc",
-        "line-width": 3.5,
+        "line-color": ["get", "color"],
+        "line-width": ["case", ["==", ["get", "selected"], 1], 4.2, 2.4],
         "line-dasharray": [1.3, 1.3],
-        "line-opacity": 0.98,
+        "line-opacity": ["case", ["==", ["get", "selected"], 1], 0.98, 0.55],
       },
     });
     tripsState.map.addLayer({
@@ -14691,6 +15023,22 @@ function _ensureTripMap() {
     });
 
     tripsState.map.addSource("trip-endpoints", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+    tripsState.map.addLayer({
+      id: "trip-endpoints-label", type: "symbol", source: "trip-endpoints",
+      layout: {
+        "text-field": ["get", "label"],
+        "text-font": ["Noto Sans Regular"],
+        "text-size": 11,
+        "text-offset": [0, -1.1],
+        "text-anchor": "bottom",
+        "text-allow-overlap": true,
+      },
+      paint: {
+        "text-color": "#ffffff",
+        "text-halo-color": "#0f1419",
+        "text-halo-width": 1.6,
+      },
+    });
     tripsState.map.addLayer({
       id: "trip-endpoints-layer", type: "circle", source: "trip-endpoints",
       paint: {
@@ -14783,9 +15131,10 @@ function _ensureTripMap() {
         ? tripsState.map.queryRenderedFeatures(box, { layers: connLayers })
         : [];
       if (connHits.length) {
-        const legIdx = Number(connHits[0].properties?.leg_index);
+        const p = connHits[0].properties || {};
+        const legIdx = Number(p.leg_index);
         if (Number.isFinite(legIdx)) {
-          _focusTripConnector(legIdx, { fit: false, popupLngLat: e.lngLat });
+          _focusTripConnector(legIdx, { fit: false, popupLngLat: e.lngLat, clickedVariant: p });
           return;
         }
       }
@@ -14818,15 +15167,18 @@ function _ensureTripMap() {
             member.is_trimmed ? `<span class="mini-tag cut-tag">✂ Partial</span>` : "",
           ].filter(Boolean).join(" ");
           if (tripsState.mapPopup) { try { tripsState.mapPopup.remove(); } catch {} }
-          tripsState.mapPopup = new maplibregl.Popup({ maxWidth: "310px" })
+          tripsState.mapPopup = new maplibregl.Popup({ maxWidth: "330px" })
             .setLngLat(e.lngLat)
             .setHTML(`
               <div class="popup-title">${escapeHtml(seqTag)} ${escapeHtml(member.name)} ${badges}</div>
               <div class="popup-loc">${fmtDist(member.distance_km)} • ↗ ${fmtElev(member.elevation_gain_m)} • ${escapeHtml(member.route_type || "")}</div>
-              <div class="popup-actions" style="margin-top:7px;display:flex;gap:5px;flex-wrap:wrap;">
+              <div class="popup-actions" style="margin-top:7px;display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
                 <button class="btn btn-sm" type="button" data-trip-action="edit-trail" data-id="${Number(member.id)}">✏ Edit</button>
                 <button class="btn btn-sm" type="button" data-trip-action="start-cut" data-id="${Number(member.id)}">✂ Cut</button>
                 <button class="btn btn-sm" type="button" data-trip-action="toggle-reverse" data-id="${Number(member.id)}">⇄ ${member.reversed ? "Un-reverse" : "Reverse"}</button>
+                <button class="btn btn-sm" type="button" data-trip-action="open-elevation" data-id="${Number(member.id)}">⛰ Elevation</button>
+                ${globeButtonHtml(member.name, member.state, member.activities)}
+                <a class="btn btn-sm" href="${streetViewUrl(e.lngLat.lat, e.lngLat.lng)}" target="_blank" rel="noopener" style="text-decoration:none;">👀 Street View</a>
                 <button class="btn btn-sm btn-danger-ghost" type="button" data-trip-action="remove-trail" data-id="${Number(member.id)}">✕ Remove</button>
               </div>`)
             .addTo(tripsState.map);
@@ -15045,6 +15397,75 @@ function _syncTripScanAnts() {
   }
 }
 
+let tripCorridorAntsTimer = null;
+let tripCorridorAntsStep = 0;
+function _syncTripCorridorAnts() {
+  const active = (tripsState.activeCorridors || []).length > 0;
+  if (active && tripsState.map && tripsState.mapLoaded && !prefersReducedMotion()) {
+    if (!tripCorridorAntsTimer) {
+      tripCorridorAntsTimer = setInterval(() => {
+        if (!tripsState.map || !tripsState.mapLoaded || !(tripsState.activeCorridors || []).length) {
+          clearInterval(tripCorridorAntsTimer);
+          tripCorridorAntsTimer = null;
+          return;
+        }
+        tripCorridorAntsStep = (tripCorridorAntsStep + 1) % EXPLORE_ANTS_FRAMES.length;
+        try {
+          tripsState.map.setPaintProperty(
+            "trip-corridors-outline", "line-dasharray",
+            EXPLORE_ANTS_FRAMES[tripCorridorAntsStep]
+          );
+        } catch {}
+      }, 110);
+    }
+  } else if (tripCorridorAntsTimer) {
+    clearInterval(tripCorridorAntsTimer);
+    tripCorridorAntsTimer = null;
+    try { tripsState.map?.setPaintProperty("trip-corridors-outline", "line-dasharray", [2, 2]); } catch {}
+  }
+}
+
+function _tripCorridorFeatures(trip) {
+  // While generating: the corridors about to be searched (all legs solve
+  // concurrently, so all outlines are active together -- no fake sequence).
+  // After: each connector's persisted searched corridor, faint.
+  const show = document.getElementById("trip-show-corridors")?.checked !== false;
+  if (!show) return [];
+  const active = tripsState.activeCorridors || [];
+  const rows = active.length
+    ? active.map((r) => ({ leg_index: r.leg_index, corridor: r.corridor, active: 1 }))
+    : (trip.connectors || []).map((c) => ({
+        leg_index: c.leg_index, corridor: c.search_corridor, active: 0,
+      }));
+  const features = [];
+  for (const r of rows.filter((x) => x.corridor)) {
+    const c = r.corridor;
+    const leg = Number(r.leg_index) + 1;
+    const props = {
+      leg_index: r.leg_index,
+      active: r.active,
+      label: r.active
+        ? `🔎 Searching corridor ${leg}→${leg + 1}`
+        : `Searched corridor ${leg}→${leg + 1}`,
+    };
+    features.push({
+      type: "Feature", properties: props,
+      geometry: {
+        type: "Polygon",
+        coordinates: [[
+          [c.west, c.south], [c.east, c.south], [c.east, c.north],
+          [c.west, c.north], [c.west, c.south],
+        ]],
+      },
+    });
+    features.push({
+      type: "Feature", properties: props,
+      geometry: { type: "Point", coordinates: [c.west, c.north] },
+    });
+  }
+  return features;
+}
+
 function renderTripScanActiveTiles() {
   const m = tripsState.map;
   if (!m || !tripsState.mapLoaded || !m.getSource("trip-scan-tiles")) return;
@@ -15212,10 +15633,11 @@ function _attachTripMapContextMenu(targetMap) {
     parts.push(`<button type="button" class="ctx-item" data-trip-ctx="zoom-in">➕ Zoom In Here</button>`);
     parts.push(`<button type="button" class="ctx-item" data-trip-ctx="zoom-out">➖ Zoom Out</button>`);
     parts.push(`<button type="button" class="ctx-item" data-trip-ctx="box-zoom">⬚ Box Zoom</button>`);
-    parts.push(`<button type="button" class="ctx-item" data-trip-ctx="toggle-terrain">${tripsState.isTerrain3D ? "🗺 Exit 3D Terrain (2D)" : "🏔 3D Terrain View"}</button>`);
+    parts.push(`<button type="button" class="ctx-item" data-trip-ctx="toggle-terrain">${tripsState.terrain3d ? "🗺 Exit 3D Terrain (2D)" : "🏔 3D Terrain View"}</button>`);
     parts.push(`<button type="button" class="ctx-item" data-trip-ctx="toggle-basemap">${tripsState.basemap === "satellite" ? "🗺 Switch to Topo Map" : "🛰 Switch to Satellite"}</button>`);
     parts.push(`<button type="button" class="ctx-item" data-trip-ctx="explore-here">🧭 Explore This Spot</button>`);
     parts.push(`<button type="button" class="ctx-item" data-trip-ctx="copy-coords">📍 Copy Coordinates</button>`);
+    parts.push(`<button type="button" class="ctx-item" data-trip-ctx="street-view">👀 Street View Here</button>`);
     parts.push(`<button type="button" class="ctx-item" data-trip-ctx="drive-here">🚗 Driving Directions</button>`);
 
     menu.innerHTML = parts.join("");
@@ -15305,6 +15727,8 @@ document.getElementById("trip-map-context-menu")?.addEventListener("click", asyn
     } catch {
       toast(`Coordinates: ${coords}`, "ok");
     }
+  } else if (act === "street-view") {
+    window.open(streetViewUrl(lngLat.lat, lngLat.lng), "_blank", "noopener");
   } else if (act === "drive-here") {
     window.open(drivingDirectionsUrl(lngLat.lat, lngLat.lng), "_blank", "noopener");
   }
@@ -15313,7 +15737,6 @@ document.getElementById("trip-map-context-menu")?.addEventListener("click", asyn
 document.addEventListener("click", (e) => {
   if (!e.target.closest("#trip-map-context-menu")) hideTripMapContextMenu();
 });
-
 function renderTripMap(fit = true) {
   const trip = tripsState.current;
   const wrapEl = document.getElementById("trip-map-wrap");
@@ -15351,6 +15774,9 @@ function renderTripMap(fit = true) {
     }));
   tripsState.map.getSource("trip-candidates")?.setData({ type: "FeatureCollection", features: ghostFeatures });
   tripsState.map.getSource("trip-candidate-points")?.setData({ type: "FeatureCollection", features: ghostPointFeatures });
+  const corridorFeatures = _tripCorridorFeatures(trip);
+  tripsState.map.getSource("trip-corridors")?.setData({ type: "FeatureCollection", features: corridorFeatures });
+  _syncTripCorridorAnts();
 
   const groups = _tripDayGroups(trip);
   const { trailLabelById, legLabelByIndex } = _tripSequenceLabels(trip);
@@ -15385,14 +15811,14 @@ function renderTripMap(fit = true) {
       endpointFeatures.push({
         type: "Feature",
         geometry: { type: "Point", coordinates: [m.effective_start_lon, m.effective_start_lat] },
-        properties: { id: m.id, trail_id: m.id, color: "#4ade80", label: `Start #${idx + 1}` },
+        properties: { id: m.id, trail_id: m.id, color: "#4ade80", label: `▶ Start #${idx + 1}: ${m.name}` },
       });
     }
     if (m.effective_end_lat != null && m.effective_end_lon != null) {
       endpointFeatures.push({
         type: "Feature",
         geometry: { type: "Point", coordinates: [m.effective_end_lon, m.effective_end_lat] },
-        properties: { id: m.id, trail_id: m.id, color: "#f87171", label: `End #${idx + 1}` },
+        properties: { id: m.id, trail_id: m.id, color: "#f87171", label: `■ End #${idx + 1}: ${m.name}` },
       });
     }
   });
@@ -15451,17 +15877,30 @@ function renderTripMap(fit = true) {
   });
   tripsState.map.getSource("trip-order-badges")?.setData({ type: "FeatureCollection", features: badgeFeatures });
 
-  const connFeatures = (trip.connectors || [])
-    .filter((c) => c.status === "ok" && c.geojson)
-    .map((c) => ({
-      type: "Feature",
-      geometry: c.geojson,
-      properties: {
-        leg_index: Number(c.leg_index),
-        title: `Connector ${Number(c.leg_index) + 1}→${Number(c.leg_index) + 2}`,
-        summary: c.summary || "",
-      },
-    }));
+  const connFeatures = [];
+  for (const c of trip.connectors || []) {
+    const vars = (c.variants || []).filter((v) => v.status === "ok" && v.geojson);
+    const rows = vars.length ? vars
+      : (c.status === "ok" && c.geojson
+        ? [{ profile: "balanced", profile_label: "Balanced", selected: true, geojson: c.geojson, summary: c.summary }]
+        : []);
+    for (const v of rows) {
+      const meta = CONNECTOR_PROFILE_META[v.profile] || { label: v.profile_label || v.profile, color: TRIP_CONNECTOR_COLOR };
+      connFeatures.push({
+        type: "Feature",
+        geometry: v.geojson,
+        properties: {
+          leg_index: Number(c.leg_index),
+          profile: v.profile,
+          profile_label: meta.label,
+          color: meta.color,
+          selected: v.selected ? 1 : 0,
+          title: `Connector ${Number(c.leg_index) + 1}→${Number(c.leg_index) + 2}`,
+          summary: v.summary || "",
+        },
+      });
+    }
+  }
   tripsState.map.getSource("trip-connectors")?.setData({ type: "FeatureCollection", features: connFeatures });
 
   const selLeg = tripsState.selectedConnectorLeg;
@@ -15527,6 +15966,10 @@ function renderTripMap(fit = true) {
         if (Array.isArray(pt) && pt.length >= 2) bounds.extend([pt[0], pt[1]]);
       }
     }
+    for (const f of corridorFeatures) {
+      if (f.properties.active !== 1 || f.geometry.type !== "Polygon") continue;
+      for (const pt of f.geometry.coordinates[0]) bounds.extend(pt);
+    }
     if (bounds.isEmpty() && trip.area_bbox) {
       bounds.extend([trip.area_bbox.west, trip.area_bbox.south]);
       bounds.extend([trip.area_bbox.east, trip.area_bbox.north]);
@@ -15560,7 +16003,7 @@ function _clearTripMapSelection({ exitCut = false } = {}) {
   renderTripDetail(false);
 }
 
-function _focusTripConnector(legIdx, { fit = true, popupLngLat = null } = {}) {
+function _focusTripConnector(legIdx, { fit = true, popupLngLat = null, clickedVariant = null } = {}) {
   const trip = tripsState.current;
   if (!trip) return;
   const conn = (trip.connectors || []).find((c) => Number(c.leg_index) === Number(legIdx));
@@ -15582,7 +16025,15 @@ function _focusTripConnector(legIdx, { fit = true, popupLngLat = null } = {}) {
   let targetLngLat = popupLngLat;
   const b = new maplibregl.LngLatBounds();
 
+  const variantLines = (conn.variants || []).filter((v) => v.geojson?.coordinates?.length).map((v) => v.geojson.coordinates);
   const pts = conn.geojson?.coordinates || [];
+  if (variantLines.length) {
+    for (const coords of variantLines) {
+      for (const pt of coords) {
+        if (Array.isArray(pt) && pt.length >= 2) b.extend([Number(pt[0]), Number(pt[1])]);
+      }
+    }
+  }
   if (conn.status === "ok" && pts.length >= 2) {
     for (const pt of pts) {
       if (Array.isArray(pt) && pt.length >= 2) b.extend([Number(pt[0]), Number(pt[1])]);
@@ -15611,6 +16062,10 @@ function _focusTripConnector(legIdx, { fit = true, popupLngLat = null } = {}) {
   }
   if (targetLngLat) {
     if (tripsState.mapPopup) { try { tripsState.mapPopup.remove(); } catch {} }
+    const variantHeader = clickedVariant?.profile_label ? ` — ${escapeHtml(clickedVariant.profile_label)}` : "";
+    const selectVariantBtn = (clickedVariant && clickedVariant.profile && Number(clickedVariant.selected) !== 1)
+      ? `<div class="popup-actions" style="margin-top:6px;"><button class="btn btn-sm btn-primary" type="button" data-trip-action="select-connector-variant" data-leg="${Number(legIdx)}" data-profile="${escapeHtml(clickedVariant.profile)}">Use ${escapeHtml(clickedVariant.profile_label || "this")} route</button></div>`
+      : "";
     const popupBtns = conn.status === "ok"
       ? `<div class="popup-actions" style="margin-top:7px;display:flex;gap:5px;flex-wrap:wrap;">
            <button class="btn btn-sm btn-primary" type="button" data-trip-action="promote-connector" data-leg="${Number(legIdx)}">＋ Add GPX</button>
@@ -15624,10 +16079,11 @@ function _focusTripConnector(legIdx, { fit = true, popupLngLat = null } = {}) {
     tripsState.mapPopup = new maplibregl.Popup({ maxWidth: "330px" })
       .setLngLat(targetLngLat)
       .setHTML(`
-        <div class="popup-title">${icon} ${escapeHtml(legTag)} Connector</div>
+        <div class="popup-title">${icon} ${escapeHtml(legTag)} Connector${variantHeader}</div>
         <div class="popup-loc">${escapeHtml(fromName)} → ${escapeHtml(toName)}</div>
         ${_formatConnectorStatsHtml(conn)}
-        <div class="popup-stats" style="margin-top:3px;">${escapeHtml(conn.summary || "")}</div>
+        <div class="popup-stats" style="margin-top:3px;">${escapeHtml(clickedVariant?.summary || conn.summary || "")}</div>
+        ${selectVariantBtn}
         ${popupBtns}`)
       .addTo(tripsState.map);
   }
@@ -16967,9 +17423,15 @@ function _renderTripConnectorPanel(trip) {
   }
 
   const saveBtn = document.getElementById("btn-trip-save-gpx");
+  const saveAsBtn = document.getElementById("btn-trip-save-gpx-as");
   const saveEdBtn = document.getElementById("btn-trip-save-open-editor");
   if (saveBtn) saveBtn.disabled = tripsState.saveCombinedBusy;
+  if (saveAsBtn) saveAsBtn.disabled = tripsState.saveCombinedBusy;
   if (saveEdBtn) saveEdBtn.disabled = tripsState.saveCombinedBusy;
+  if (saveBtn && trip.combined_saved_trail) {
+    saveBtn.textContent = "💾 Save (Update)";
+    saveBtn.title = `Update "${trip.combined_saved_trail.name}" in My Trails (previous version kept as .bak)`;
+  }
 }
 
 function _renderTripReversalBanner() {
@@ -16999,6 +17461,23 @@ function _renderTripReversalBanner() {
       <button class="btn btn-sm" type="button" data-trip-action="skip-reversals-and-route">Keep Current Directions &amp; Route</button>
       <button class="btn btn-sm btn-ghost" type="button" data-trip-action="cancel-reversals">Cancel</button>
     </div>`;
+}
+
+async function _selectConnectorVariant(legIdx, profile) {
+  const trip = tripsState.current;
+  if (!trip || !profile) return;
+  try {
+    const res = await api(`/api/trips/${trip.id}/connectors/${legIdx}/select`, {
+      method: "POST", body: JSON.stringify({ profile }),
+    });
+    tripsState.current = res.trip;
+    if (tripsState.mapPopup) { try { tripsState.mapPopup.remove(); } catch {} tripsState.mapPopup = null; }
+    renderTripDetail(false);
+    const label = CONNECTOR_PROFILE_META[profile]?.label || profile;
+    toast(`Connector ${legIdx + 1}→${legIdx + 2}: using ${label} route`);
+  } catch (err) {
+    toast(`Could not select route: ${err.message || err}`, true);
+  }
 }
 
 async function requestGenerateTripConnectors() {
@@ -17031,6 +17510,15 @@ async function _executeGenerateTripConnectors(reversalsToApply = null) {
       });
     }
     const rules = _collectConnectorRulesFromUI();
+    try {
+      const prev = await api(`/api/trips/${trip.id}/connectors/corridors`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rules }),
+      });
+      tripsState.activeCorridors = (prev.corridors || []).filter((r) => r.corridor);
+      renderTripMap(true); // outline + fit the real search corridor(s)
+    } catch { tripsState.activeCorridors = []; }
     const res = await api(`/api/trips/${trip.id}/connectors/generate`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -17049,11 +17537,15 @@ async function _executeGenerateTripConnectors(reversalsToApply = null) {
     toast(`Connector routing failed: ${err.message}`, "err");
   } finally {
     tripsState.connectorBusy = false;
-    if (tripsState.current) _renderTripConnectorPanel(tripsState.current);
+    tripsState.activeCorridors = [];
+    if (tripsState.current) {
+      _renderTripConnectorPanel(tripsState.current);
+      renderTripMap(false); // faint searched-corridor outline remains
+    }
   }
 }
 
-async function saveTripCombinedGpx({ openInEditor = false } = {}) {
+async function saveTripCombinedGpx({ openInEditor = false, mode = "update" } = {}) {
   const trip = tripsState.current;
   if (!trip || !(trip.trails || []).length || tripsState.saveCombinedBusy) return;
   const nameEl = document.getElementById("trip-superset-name");
@@ -17064,11 +17556,14 @@ async function saveTripCombinedGpx({ openInEditor = false } = {}) {
     const res = await api(`/api/trips/${trip.id}/save-combined-gpx`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ new_name: newName }),
+      body: JSON.stringify({ new_name: newName, mode }),
     });
+    if (res.trail?.id && tripsState.current) {
+      tripsState.current.combined_saved_trail = { id: res.trail.id, name: res.trail.name };
+    }
     await refreshLibrary();
     toast(
-      `Saved "${res.trail?.name || newName}" to My Trails (${res.real_segments} trail + ${res.connector_segments} connector segs, ${res.waypoints} markers)`
+      `${res.save_mode === "updated" ? "Updated" : "Saved"} "${res.trail?.name || newName}" in My Trails (${res.real_segments} trail + ${res.connector_segments} connector segs, ${res.waypoints} markers)`
     );
     if (openInEditor && res.trail?.id) {
       window.openGpxEditor(Number(res.trail.id));
@@ -17197,25 +17692,74 @@ document.querySelectorAll("#trip-basemap-switcher .map-btn").forEach((btn) => {
     if (tripsState.map && tripsState.mapLoaded) {
       tripsState.map.setLayoutProperty("trip-topo", "visibility", tripsState.basemap === "topo" ? "visible" : "none");
       tripsState.map.setLayoutProperty("trip-satellite", "visibility", tripsState.basemap === "satellite" ? "visible" : "none");
+      tripsState.map.setLayoutProperty("trip-osm", "visibility", tripsState.basemap === "osm" ? "visible" : "none");
       refreshTerrainAfterBasemapSwitch(
         tripsState.map,
         "trip-terrain-dem",
         tripsState.basemap,
-        () => tripsState.isTerrain3D
+        () => tripsState.terrain3d
       );
     }
     scheduleSaveUiState();
   });
 });
+/* ---- Trip map height: drag/keyboard resize on narrow screens, persisted ---- */
+const TRIP_MAP_H_KEY = "findtrails.tripMapHeight";
+function _tripMapHeightBounds() {
+  return { min: 240, max: Math.max(300, Math.min(900, Math.round(window.innerHeight * 0.85))) };
+}
+function _applyTripMapHeight(h, persist = true) {
+  const { min, max } = _tripMapHeightBounds();
+  const clamped = Math.round(Math.max(min, Math.min(max, h)));
+  document.documentElement.style.setProperty("--trip-map-height", `${clamped}px`);
+  const handle = document.getElementById("trip-map-resize");
+  if (handle) { handle.setAttribute("aria-valuenow", String(clamped)); handle.setAttribute("aria-valuemax", String(max)); }
+  if (persist) { try { localStorage.setItem(TRIP_MAP_H_KEY, String(clamped)); } catch {} }
+  tripsState.map?.resize();
+  return clamped;
+}
+(function _initTripMapResize() {
+  const handle = document.getElementById("trip-map-resize");
+  if (!handle) return;
+  let saved = NaN;
+  try { saved = parseInt(localStorage.getItem(TRIP_MAP_H_KEY) || "", 10); } catch {}
+  if (Number.isFinite(saved)) _applyTripMapHeight(saved, false);
+  let drag = null;
+  handle.addEventListener("pointerdown", (e) => {
+    drag = { y: e.clientY, h: document.getElementById("trip-map")?.offsetHeight || 390 };
+    handle.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+  handle.addEventListener("pointermove", (e) => {
+    if (drag) _applyTripMapHeight(drag.h + (e.clientY - drag.y), false);
+  });
+  const endDrag = () => {
+    if (!drag) return;
+    drag = null;
+    _applyTripMapHeight(document.getElementById("trip-map")?.offsetHeight || 390, true);
+  };
+  handle.addEventListener("pointerup", endDrag);
+  handle.addEventListener("pointercancel", endDrag);
+  handle.addEventListener("keydown", (e) => {
+    const cur = document.getElementById("trip-map")?.offsetHeight || 390;
+    const { min, max } = _tripMapHeightBounds();
+    if (e.key === "ArrowDown") { _applyTripMapHeight(cur + (e.shiftKey ? 50 : 16)); e.preventDefault(); }
+    else if (e.key === "ArrowUp") { _applyTripMapHeight(cur - (e.shiftKey ? 50 : 16)); e.preventDefault(); }
+    else if (e.key === "Home") { _applyTripMapHeight(min); e.preventDefault(); }
+    else if (e.key === "End") { _applyTripMapHeight(max); e.preventDefault(); }
+  });
+  handle.addEventListener("dblclick", () => _applyTripMapHeight(390));
+})();
+document.getElementById("btn-trip-fit")?.addEventListener("click", () => renderTripMap(true));
 document.getElementById("btn-trip-terrain")?.addEventListener("click", (e) => {
   const btn = e.currentTarget;
-  tripsState.isTerrain3D = !tripsState.isTerrain3D;
-  btn.classList.toggle("active", tripsState.isTerrain3D);
-  btn.setAttribute("aria-pressed", tripsState.isTerrain3D ? "true" : "false");
+  tripsState.terrain3d = !tripsState.terrain3d;
+  btn.classList.toggle("active", tripsState.terrain3d);
+  btn.setAttribute("aria-pressed", String(tripsState.terrain3d));
   if (tripsState.map && tripsState.mapLoaded) {
-    if (tripsState.isTerrain3D) {
+    if (tripsState.terrain3d) {
       setTerrainButtonLoading(btn, true);
-      enable3DTerrainSafely(tripsState.map, "trip-terrain-dem", () => tripsState.isTerrain3D, {
+      enable3DTerrainSafely(tripsState.map, "trip-terrain-dem", () => tripsState.terrain3d, {
         onReady: () => setTerrainButtonLoading(document.getElementById("btn-trip-terrain"), false),
       });
     } else {
@@ -17245,6 +17789,7 @@ document.getElementById("btn-trip-area-close")?.addEventListener("click", () => 
 document.getElementById("trip-area-search")?.addEventListener("input", renderTripAreaPanel);
 document.getElementById("trip-area-hide-added")?.addEventListener("change", renderTripAreaPanel);
 document.getElementById("trip-area-show-ghosts")?.addEventListener("change", () => renderTripMap(false));
+document.getElementById("trip-show-corridors")?.addEventListener("change", () => renderTripMap(false));
 
 document.getElementById("trip-rule-activity")?.addEventListener("change", (e) => {
   const act = e.target.value;
@@ -17268,7 +17813,8 @@ document.getElementById("btn-trip-clear-connectors")?.addEventListener("click", 
     toast("Cleared generated connectors");
   } catch (err) { toast(err.message, "err"); }
 });
-document.getElementById("btn-trip-save-gpx")?.addEventListener("click", () => saveTripCombinedGpx({ openInEditor: false }));
+document.getElementById("btn-trip-save-gpx")?.addEventListener("click", () => saveTripCombinedGpx({ openInEditor: false, mode: "update" }));
+document.getElementById("btn-trip-save-gpx-as")?.addEventListener("click", () => saveTripCombinedGpx({ openInEditor: false, mode: "as_new" }));
 document.getElementById("btn-trip-save-open-editor")?.addEventListener("click", () => saveTripCombinedGpx({ openInEditor: true }));
 
 document.querySelector('.tab-btn[data-tab="trips"]')?.addEventListener("click", () => {
@@ -17469,6 +18015,8 @@ document.addEventListener("click", (e) => {
   } else if (action === "cancel-reversals") {
     tripsState.reversalProposals = null;
     _renderTripReversalBanner();
+  } else if (action === "select-connector-variant") {
+    _selectConnectorVariant(Number(el.dataset.leg), el.dataset.profile || "");
   } else if (action === "focus-connector") {
     const legIdx = Number(el.dataset.leg);
     if (Number.isFinite(legIdx)) _focusTripConnector(legIdx);

@@ -330,6 +330,9 @@ class SaveEditedTrailRequest(BaseModel):
     description: str = Field(default="", max_length=5_000)
     waypoints: list[EditWaypoint] = []
     enrich_elevation: bool = True
+    # "as_new": Save As (new library trail, name must differ).
+    # "overwrite": Save (replace this trail in place, .bak kept).
+    mode: str = Field(default="as_new", pattern="^(as_new|overwrite)$")
 
 
 # Paths reachable without the API token. The index/static shell contains no
@@ -1453,11 +1456,17 @@ async def api_save_edited_trail(trail_id: int, req: SaveEditedTrailRequest) -> d
         raise HTTPException(status_code=404, detail="Original trail not found")
 
     clean_new = sanitize_fs_name(req.new_name, "").strip()
-    if not clean_new:
+    if req.mode == "overwrite":
+        # Save keeps the trail's identity and name unless a different
+        # name was typed (rename in place; filename/path unchanged).
+        clean_new = clean_new or orig["name"]
+    elif not clean_new:
         raise HTTPException(status_code=400, detail="Please provide a valid new trail name.")
 
     orig_stem = Path(orig["filename"]).stem.strip().lower()
-    if clean_new.lower() == orig_stem or f"{clean_new.lower()}.gpx" == orig["filename"].lower():
+    if req.mode == "as_new" and (
+        clean_new.lower() == orig_stem or f"{clean_new.lower()}.gpx" == orig["filename"].lower()
+    ):
         raise HTTPException(
             status_code=400,
             detail="Cannot save under the same filename as the original downloaded trail. Please choose a different name.",
@@ -1685,18 +1694,25 @@ async def api_save_edited_trail(trail_id: int, req: SaveEditedTrailRequest) -> d
 
             organizer_module.enrich_gpx_elevation_detailed = _editor_scoped_enrich
             try:
-                res = ingest_gpx_bytes(
-                    data=xml_bytes,
-                    original_filename=f"{clean_new}.gpx",
-                    source="edited",
-                    source_id=None,
-                    source_url=None,
-                    override_name=clean_new,
-                    allow_spatial_duplicate=True,
-                    settings=settings,
-                    difficulty=orig.get("difficulty") or "",
-                    activities=orig.get("activities") or [],
-                )
+                if req.mode == "overwrite":
+                    from app.organizer import replace_trail_gpx_bytes
+
+                    res = replace_trail_gpx_bytes(
+                        trail_id, xml_bytes, override_name=clean_new
+                    )
+                else:
+                    res = ingest_gpx_bytes(
+                        data=xml_bytes,
+                        original_filename=f"{clean_new}.gpx",
+                        source="edited",
+                        source_id=None,
+                        source_url=None,
+                        override_name=clean_new,
+                        allow_spatial_duplicate=True,
+                        settings=settings,
+                        difficulty=orig.get("difficulty") or "",
+                        activities=orig.get("activities") or [],
+                    )
             finally:
                 organizer_module.enrich_gpx_elevation_detailed = original_enrich
         result = res.to_dict()
@@ -1709,8 +1725,9 @@ async def api_save_edited_trail(trail_id: int, req: SaveEditedTrailRequest) -> d
 
     loop = asyncio.get_running_loop()
     result = await loop.run_in_executor(get_worker_pool(), _build_and_save)
-    if result["status"] != "imported":
+    if result["status"] not in ("imported", "updated"):
         raise HTTPException(status_code=400, detail=result["message"])
+    result["save_mode"] = "updated" if req.mode == "overwrite" else "created"
     return result
 
 
@@ -3365,8 +3382,13 @@ class TripConnectorPromoteRequest(BaseModel):
     new_name: str = ""
 
 
+class TripConnectorSelectRequest(BaseModel):
+    profile: str = Field(max_length=32)
+
+
 class TripSaveCombinedRequest(BaseModel):
     new_name: str | None = Field(default=None, max_length=160)
+    mode: str = Field(default="update", pattern="^(update|as_new)$")
 
 
 class TripExportRequest(BaseModel):
@@ -3390,8 +3412,8 @@ def _trip_or_404(trip_id: int, include_geojson: bool = False) -> dict[str, Any]:
 
 
 def _format_trip_response(trip: dict[str, Any]) -> dict[str, Any]:
-    """Strip internal file paths while keeping full trail geometry so winding
-    switchbacks and cut/connector alignments never collapse into straight lines."""
+    """Strip internal file paths while keeping full trail and connector geometry so
+    winding switchbacks and cut/connector alignments never collapse into straight lines."""
     for member in trip.get("trails") or []:
         member.pop("file_path", None)
     return trip
@@ -3617,6 +3639,18 @@ def api_apply_trip_reversals(
     return {"trip": _format_trip_response(trip)}
 
 
+@app.post("/api/trips/{trip_id}/connectors/corridors")
+def api_preview_trip_corridors(
+    trip_id: int, req: TripConnectorGenerateRequest
+) -> dict[str, Any]:
+    from app.trips import preview_trip_corridors
+
+    corridors = preview_trip_corridors(trip_id, rules_override=req.rules)
+    if corridors is None:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return {"corridors": corridors}
+
+
 @app.post("/api/trips/{trip_id}/connectors/generate")
 async def api_generate_trip_connectors(
     trip_id: int, req: TripConnectorGenerateRequest
@@ -3625,6 +3659,21 @@ async def api_generate_trip_connectors(
 
     try:
         trip = await generate_trip_connectors(trip_id, rules_override=req.rules)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return {"trip": _format_trip_response(trip)}
+
+
+@app.post("/api/trips/{trip_id}/connectors/{leg_index}/select")
+def api_select_trip_connector_variant(
+    trip_id: int, leg_index: int, req: TripConnectorSelectRequest
+) -> dict[str, Any]:
+    from app.trips import select_connector_variant
+
+    try:
+        trip = select_connector_variant(trip_id, leg_index, req.profile)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     if not trip:
@@ -3700,6 +3749,7 @@ async def api_save_trip_combined_gpx(
             save_trip_combined_gpx_to_library,
             trip_id,
             req.new_name,
+            req.mode,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -4135,3 +4185,32 @@ def api_share_reveal(share_id: str) -> dict[str, Any]:
     except ShareError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"status": "revealed", "count": len(paths)}
+
+
+class ShareLinkRequest(BaseModel):
+    expiry_hours: int = 72
+    confirm: bool = False
+
+
+@app.post("/api/share/{share_id}/link")
+def api_share_link(share_id: str, req: ShareLinkRequest) -> dict[str, Any]:
+    """Upload a staged share to a free no-account host; return link+QR.
+
+    Explicit consent only: the UI consent dialog sets confirm=true
+    after disclosing the third-party upload, anyone-with-link
+    access, expiry, and GPS contents. Never called silently.
+    """
+    if not req.confirm:
+        raise HTTPException(
+            status_code=400,
+            detail="Share-link upload requires explicit confirmation.",
+        )
+    manifest, paths = _staged_or_404(share_id)
+    from app.share import ShareError
+    from app.share_link import create_share_link
+
+    try:
+        return create_share_link(manifest, paths, expiry_h=req.expiry_hours)
+    except ShareError as exc:
+        status = 413 if "Too large" in str(exc) else 502
+        raise HTTPException(status_code=status, detail=str(exc))

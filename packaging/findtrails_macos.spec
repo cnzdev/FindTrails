@@ -8,6 +8,7 @@ datas += collect_data_files("reverse_geocoder")
 datas += collect_data_files("pycountry")
 
 hiddenimports = [
+    "segno",
     "uvicorn.logging",
     "uvicorn.loops",
     "uvicorn.loops.auto",
