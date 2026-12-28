@@ -851,80 +851,190 @@ def _stitch_trail_segments(segments: list[list[tuple[float, float]]]) -> list[li
     return [[round(lon, 6), round(lat, 6)] for lat, lon in chain]
 
 
-def _lookup_trail_ref_at_latlon(grid: _CorridorGrid, lat: float, lon: float) -> int:
-    r, c = grid.latlon_to_rc(lat, lon)
-    idx = r * grid.cols + c
-    tref = grid.trail_ref[idx]
-    if tref >= 0:
-        return tref
-    if grid.is_network[idx]:
-        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-            nr, nc = r + dr, c + dc
-            if 0 <= nr < grid.rows and 0 <= nc < grid.cols:
-                nt = grid.trail_ref[nr * grid.cols + nc]
-                if nt >= 0:
-                    return nt
-    return -1
+def _point_to_seg_m(
+    lat: float, lon: float, a: tuple[float, float], b: tuple[float, float]
+) -> float:
+    cos_lat = math.cos(math.radians(lat))
+    ax = (a[1] - lon) * 111319.49 * cos_lat
+    ay = (a[0] - lat) * 111132.92
+    bx = (b[1] - lon) * 111319.49 * cos_lat
+    by = (b[0] - lat) * 111132.92
+    dx = bx - ax
+    dy = by - ay
+    l2 = dx * dx + dy * dy
+    t = 0.0 if l2 < 1e-9 else max(0.0, min(1.0, -(ax * dx + ay * dy) / l2))
+    return math.hypot(ax + t * dx, ay + t * dy)
+
+
+def _point_to_trail_segments_m(
+    lat: float, lon: float, segments: list[list[tuple[float, float]]], max_check_m: float = 25.0
+) -> float:
+    best = 1e9
+    deg_pad = max_check_m / 90000.0 + 0.0004
+    for seg in segments:
+        if len(seg) < 2:
+            continue
+        for i in range(1, len(seg)):
+            a = seg[i - 1]
+            b = seg[i]
+            if (
+                lat < min(a[0], b[0]) - deg_pad
+                or lat > max(a[0], b[0]) + deg_pad
+                or lon < min(a[1], b[1]) - deg_pad
+                or lon > max(a[1], b[1]) + deg_pad
+            ):
+                continue
+            d = _point_to_seg_m(lat, lon, a, b)
+            if d < best:
+                best = d
+                if best <= 3.0:
+                    return best
+    return best
 
 
 def _extract_used_trails(
     grid: _CorridorGrid, pts: list[tuple[float, float, float, bool]], total_dist_m: float
 ) -> list[dict[str, Any]]:
+    """Identify named trails that the routed connector genuinely follows.
+
+    Resamples the smoothed path every ~20 m and checks exact perpendicular
+    distance (<= 22 m) against each candidate trail's real polyline so a
+    street crossing a trail or passing near a trailhead never gets falsely
+    credited as using that trail.
+    """
     if not grid.trail_catalog or len(pts) < 2:
         return []
-    # Build per-segment trail attribution along the smoothed route.
-    raw_runs: list[dict[str, Any]] = []
+
+    # 1. Uniformly resample smoothed connector every ~20 m.
+    step_m = 20.0
+    samples: list[tuple[float, float, float]] = []  # (lat, lon, seg_d_from_prev)
+    samples.append((pts[0][0], pts[0][1], 0.0))
     for i in range(1, len(pts)):
         plat, plon = pts[i - 1][0], pts[i - 1][1]
         lat, lon = pts[i][0], pts[i][1]
         seg_d = haversine_m(plat, plon, lat, lon)
         if seg_d <= 0.1:
             continue
+        n = max(1, int(math.ceil(seg_d / step_m)))
+        sub_d = seg_d / n
+        for k in range(1, n + 1):
+            t = k / n
+            samples.append((plat + t * (lat - plat), plon + t * (lon - plon), sub_d))
+
+    if len(samples) < 2:
+        return []
+
+    # 2. Fast grid pre-filter: collect candidate trail_ref IDs near the path.
+    candidate_ids: set[int] = set()
+    for lat, lon, _ in samples:
+        r, c = grid.latlon_to_rc(lat, lon)
+        for dr in (-1, 0, 1):
+            nr = r + dr
+            if nr < 0 or nr >= grid.rows:
+                continue
+            base = nr * grid.cols
+            for dc in (-1, 0, 1):
+                nc = c + dc
+                if 0 <= nc < grid.cols:
+                    tref = grid.trail_ref[base + nc]
+                    if tref >= 0:
+                        candidate_ids.add(tref)
+
+    if not candidate_ids:
+        return []
+
+    # Precompute padded bounding box for each candidate trail for O(1) rejection.
+    prio = {"library": 3, "explore": 2, "osm": 1}
+    cand_info: list[tuple[int, dict[str, Any], tuple[float, float, float, float]]] = []
+    for tref in candidate_ids:
+        cat = grid.trail_catalog[tref]
+        segs = cat.get("segments") or []
+        all_pts = [p for s in segs for p in s]
+        if len(all_pts) < 2:
+            continue
+        pad = 0.00045  # ~50 m
+        bbox = (
+            min(p[0] for p in all_pts) - pad,
+            max(p[0] for p in all_pts) + pad,
+            min(p[1] for p in all_pts) - pad,
+            max(p[1] for p in all_pts) + pad,
+        )
+        cand_info.append((tref, cat, bbox))
+
+    if not cand_info:
+        return []
+
+    # 3. Attribute each 20 m connector sample only if truly within <= 22 m of a real trail polyline.
+    max_match_m = 22.0
+    raw_runs: list[dict[str, Any]] = []
+    for i in range(1, len(samples)):
+        plat, plon, _ = samples[i - 1]
+        lat, lon, sub_d = samples[i]
         mid_lat = 0.5 * (plat + lat)
         mid_lon = 0.5 * (plon + lon)
-        tref = _lookup_trail_ref_at_latlon(grid, mid_lat, mid_lon)
-        if tref < 0:
-            tref = _lookup_trail_ref_at_latlon(grid, lat, lon)
-        if tref < 0:
-            tref = _lookup_trail_ref_at_latlon(grid, plat, plon)
-        if raw_runs and raw_runs[-1]["tref"] == tref:
-            raw_runs[-1]["dist_m"] += seg_d
+        best_tref = -1
+        best_score = (1e9, 0)
+        for tref, cat, (s_lat, n_lat, w_lon, e_lon) in cand_info:
+            if mid_lat < s_lat or mid_lat > n_lat or mid_lon < w_lon or mid_lon > e_lon:
+                continue
+            d = _point_to_trail_segments_m(mid_lat, mid_lon, cat["segments"], max_check_m=max_match_m)
+            if d <= max_match_m:
+                # Prefer closer polyline; break ties within 4 m by library > explore > osm.
+                bucket = round(d / 4.0)
+                score = (bucket, -prio.get(cat["kind"], 0), d)
+                if best_tref < 0 or score < best_score:
+                    best_tref = tref
+                    best_score = score
+
+        if raw_runs and raw_runs[-1]["tref"] == best_tref:
+            raw_runs[-1]["dist_m"] += sub_d
+            raw_runs[-1]["samples"] += 1
             raw_runs[-1]["exit"] = (lat, lon)
         else:
             raw_runs.append(
                 {
-                    "tref": tref,
-                    "dist_m": seg_d,
+                    "tref": best_tref,
+                    "dist_m": sub_d,
+                    "samples": 1,
                     "entry": (plat, plon),
                     "exit": (lat, lon),
                 }
             )
 
-    # Merge tiny <= 55m gaps between two runs of the same named trail.
+    # 4. Merge tiny <= 45 m gaps between consecutive runs of the same trail.
     merged: list[dict[str, Any]] = []
     for run in raw_runs:
         if (
             len(merged) >= 2
             and run["tref"] >= 0
             and merged[-1]["tref"] < 0
-            and merged[-1]["dist_m"] <= 55.0
+            and merged[-1]["dist_m"] <= 45.0
             and merged[-2]["tref"] == run["tref"]
         ):
             gap_d = merged.pop()["dist_m"]
             merged[-1]["dist_m"] += gap_d + run["dist_m"]
+            merged[-1]["samples"] += run["samples"]
             merged[-1]["exit"] = run["exit"]
         elif merged and merged[-1]["tref"] == run["tref"]:
             merged[-1]["dist_m"] += run["dist_m"]
+            merged[-1]["samples"] += run["samples"]
             merged[-1]["exit"] = run["exit"]
         else:
             merged.append(run)
 
-    min_run_m = min(40.0, max(15.0, total_dist_m * 0.2))
+    # 5. Require genuine trail following (reject perpendicular crossings & trailhead grazes).
+    min_run_m = min(150.0, max(50.0, total_dist_m * 0.25))
+    min_chord_m = min(100.0, min_run_m * 0.65)
+    min_samples = 5 if min_run_m >= 100.0 else 3
+
     out: list[dict[str, Any]] = []
     seen_norm_idx: dict[str, int] = {}
     for run in merged:
         tref = run["tref"]
-        if tref < 0 or run["dist_m"] < min_run_m:
+        if tref < 0 or run["dist_m"] < min_run_m or run["samples"] < min_samples:
+            continue
+        chord_m = haversine_m(run["entry"][0], run["entry"][1], run["exit"][0], run["exit"][1])
+        if chord_m < min_chord_m:
             continue
         cat = grid.trail_catalog[tref]
         norm = cat["norm_name"]

@@ -16138,6 +16138,10 @@ function _focusTripConnector(legIdx, { fit = true, popupLngLat = null, clickedVa
   }
   if (targetLngLat) {
     if (tripsState.mapPopup) { try { tripsState.mapPopup.remove(); } catch {} }
+    const matchedVariant = clickedVariant?.profile
+      ? (conn.variants || []).find((v) => v.profile === clickedVariant.profile)
+      : null;
+    const popupConn = matchedVariant || conn;
     const variantHeader = clickedVariant?.profile_label ? ` — ${escapeHtml(clickedVariant.profile_label)}` : "";
     const selectVariantBtn = (clickedVariant && clickedVariant.profile && Number(clickedVariant.selected) !== 1)
       ? `<div class="popup-actions" style="margin-top:6px;"><button class="btn btn-sm btn-primary" type="button" data-trip-action="select-connector-variant" data-leg="${Number(legIdx)}" data-profile="${escapeHtml(clickedVariant.profile)}">Use ${escapeHtml(clickedVariant.profile_label || "this")} route</button></div>`
@@ -16157,9 +16161,9 @@ function _focusTripConnector(legIdx, { fit = true, popupLngLat = null, clickedVa
       .setHTML(`
         <div class="popup-title">${icon} ${escapeHtml(legTag)} Connector${variantHeader}</div>
         <div class="popup-loc">${escapeHtml(fromName)} → ${escapeHtml(toName)}</div>
-        ${_formatConnectorStatsHtml(conn)}
-        <div class="popup-stats" style="margin-top:3px;">${escapeHtml(clickedVariant?.summary || conn.summary || "")}</div>
-        ${_connectorUsedTrailsHtml(conn, legIdx)}
+        ${_formatConnectorStatsHtml(popupConn)}
+        <div class="popup-stats" style="margin-top:3px;">${escapeHtml(popupConn.summary || "")}</div>
+        ${matchedVariant && !matchedVariant.selected ? "" : _connectorUsedTrailsHtml(popupConn, legIdx)}
         ${selectVariantBtn}
         ${popupBtns}`)
       .addTo(tripsState.map);

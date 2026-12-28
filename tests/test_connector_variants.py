@@ -375,4 +375,30 @@ def test_named_trail_segments_summary_and_one_click_swap(tmp_path, monkeypatch):
     assert names_after == ["Alpha", "Quartz Ridge Trail", "Beta", "Gamma"]
     # Leg 0 removed; leg 1 shifted cleanly to leg 2!
     assert [c["leg_index"] for c in sbody["trip"]["connectors"]] == [2]
+
+
+def test_street_grazing_trailhead_not_listed_as_used_trail():
+    """A connector following a street past a trailhead (or crossing a trail) must
+    NOT falsely list that grazed trail in used_trails or summary."""
+    # Straight east-west street from START to END; a perpendicular side trail
+    # ("#8A - Quartz Ridge Trail") touches the street at one midpoint and heads north.
+    mid_lon = 0.5 * (START[1] + END[1])
+    osm = [
+        # Street running directly START -> END
+        {"type": "node", "id": 1, "lat": START[0], "lon": START[1]},
+        {"type": "node", "id": 2, "lat": START[0], "lon": mid_lon},
+        {"type": "node", "id": 3, "lat": END[0], "lon": END[1]},
+        {"type": "way", "id": 10, "nodes": [1, 2, 3], "tags": {"highway": "residential", "name": "E Lincoln Dr"}},
+        # Side trail whose trailhead grazes/meets the street at (START[0], mid_lon) and goes north
+        {"type": "node", "id": 4, "lat": START[0] + 0.0002, "lon": mid_lon},
+        {"type": "node", "id": 5, "lat": START[0] + 0.005, "lon": mid_lon},
+        {"type": "way", "id": 20, "nodes": [4, 5], "tags": {"highway": "path", "name": "#8A - Quartz Ridge Trail"}},
+    ]
+    res = solve_connector_on_data(
+        START, END, ConnectorRules(), dem_sampler=lambda _lat, _lon: 400.0, osm_elements=osm
+    )
+    assert res.status == "ok"
+    names = [u["name"] for u in res.used_trails]
+    assert "#8A - Quartz Ridge Trail" not in names
+    assert "Quartz Ridge" not in res.summary
     assert "deduped" in JS
