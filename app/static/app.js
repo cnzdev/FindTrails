@@ -1680,6 +1680,17 @@ function drivingDirectionsUrl(lat, lon) {
   return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${lat},${lon}`)}`;
 }
 
+// Google Maps URL API (official, no key): opens Street View panorama
+// nearest the viewpoint in Google Maps. Link-out only — no embedding,
+// scraping, or imagery redistribution.
+function streetViewUrl(lat, lon) {
+  const la = Math.max(-90, Math.min(90, Number(lat) || 0));
+  let lo = Number(lon) || 0;
+  lo = ((lo + 540) % 360) - 180; // normalize across antimeridian
+  const viewpoint = `${la.toFixed(6)},${lo.toFixed(6)}`;
+  return `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${encodeURIComponent(viewpoint)}`;
+}
+
 function preferredExportFmt() {
   return (state.currentSettings?.preferred_export_format || "gpx").toLowerCase();
 }
@@ -13412,6 +13423,8 @@ document.getElementById("map-context-menu").addEventListener("click", async (e) 
     }
   } else if (act === "drive-here") {
     window.open(drivingDirectionsUrl(lngLat.lat, lngLat.lng), "_blank", "noopener");
+  } else if (act === "street-view") {
+    window.open(streetViewUrl(lngLat.lat, lngLat.lng), "_blank", "noopener");
   }
 });
 
