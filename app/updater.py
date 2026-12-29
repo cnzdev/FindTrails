@@ -22,8 +22,10 @@ from app.version import (
     is_newer_version,
 )
 
-_CACHE_TTL_S = 1800  # 30 minutes
+_CACHE_TTL_S = 300  # 5 minutes (conditional ETag keeps GitHub rate-limit cost ~0)
+_ASSET_PENDING_TTL_S = 60  # re-check sooner if release tag is live before asset upload finishes
 _cache_ts: float = 0.0
+_cache_etag: str = ""
 _cache_payload: dict[str, Any] | None = None
 
 
@@ -46,7 +48,7 @@ def _pick_asset(assets: list[dict[str, Any]]) -> dict[str, Any] | None:
 
 
 async def check_for_update(force: bool = False) -> dict[str, Any]:
-    global _cache_ts, _cache_payload
+    global _cache_ts, _cache_etag, _cache_payload
     now = time.monotonic()
     if not force and _cache_payload is not None and (now - _cache_ts) < _CACHE_TTL_S:
         return _cache_payload
@@ -69,22 +71,30 @@ async def check_for_update(force: bool = False) -> dict[str, Any]:
     }
 
     try:
+        headers = {
+            "User-Agent": USER_AGENT,
+            "Accept": "application/vnd.github+json",
+        }
+        if _cache_etag and _cache_payload is not None:
+            headers["If-None-Match"] = _cache_etag
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(8.0, connect=4.0),
             follow_redirects=True,
-            headers={
-                "User-Agent": USER_AGENT,
-                "Accept": "application/vnd.github+json",
-            },
+            headers=headers,
         ) as client:
             resp = await client.get(GITHUB_RELEASES_API)
+            if resp.status_code == 304 and _cache_payload is not None:
+                _cache_ts = now
+                return _cache_payload
             if resp.status_code == 404:
                 # Repo has no published releases yet (or is still private)
                 _cache_ts = now
+                _cache_etag = ""
                 _cache_payload = base
                 return base
             resp.raise_for_status()
             data = resp.json()
+            resp_etag = str(resp.headers.get("etag") or "").strip()
 
         tag = str(data.get("tag_name") or "").strip()
         latest_ver = tag.lstrip("vV") or APP_VERSION
@@ -109,7 +119,14 @@ async def check_for_update(force: bool = False) -> dict[str, Any]:
                 ),
             }
         )
-        _cache_ts = now
+        # If a standalone release just published before its installer asset finished
+        # uploading, re-check after 60s instead of caching for the full TTL.
+        if IS_FROZEN and avail and not asset:
+            _cache_ts = now - (_CACHE_TTL_S - _ASSET_PENDING_TTL_S)
+            _cache_etag = ""
+        else:
+            _cache_ts = now
+            _cache_etag = resp_etag
         _cache_payload = base
         return base
     except Exception as exc:

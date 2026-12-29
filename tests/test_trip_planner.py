@@ -354,6 +354,8 @@ def test_frontend_wiring_and_standalone_pyinstaller_safety() -> None:
     assert ".trip-workspace-resizer" in css and ".trip-right-pane" in css
     assert ".trip-inline-banner.banner-attention" in css
     assert ".trip-connector-leg.leg-placeholder" in css
+    assert ".trip-card-updated" in css
+    assert "function _fmtTripModifiedCompact(" in js
     assert 'id: "ed-lines-connector"' in js
     assert 'id: "trip-lines-selected"' in js
     assert 'id: "trip-placeholders-layer"' in js

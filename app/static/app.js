@@ -14636,15 +14636,46 @@ document.addEventListener("keydown", (e) => {
 
 /* ==================== AUTO-UPDATE CHECKER ==================== */
 let latestUpdateInfo = null;
+let _lastUpdateCheckAt = 0;
+let _updatePollTimer = null;
+const UPDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+const UPDATE_NOTIFIED_KEY = "findtrails.notifiedUpdateVer";
+
+function _hasOpenModal() {
+  return Boolean(document.querySelector(".modal:not(.hidden)"));
+}
+
+function _getNotifiedUpdateVersion() {
+  try { return sessionStorage.getItem(UPDATE_NOTIFIED_KEY) || ""; } catch { return ""; }
+}
+
+function _setNotifiedUpdateVersion(ver) {
+  try { sessionStorage.setItem(UPDATE_NOTIFIED_KEY, String(ver || "")); } catch {}
+}
+
+function _updateVersionPillUI(currentVer, updateInfo = null) {
+  const verEl = document.getElementById("app-version-label");
+  if (verEl && currentVer) verEl.textContent = `v${currentVer}`;
+  const pillEl = document.getElementById("version-corner-badge");
+  if (!pillEl) return;
+  const avail = Boolean(updateInfo?.update_available && updateInfo?.latest_version);
+  if (currentVer) {
+    pillEl.textContent = avail
+      ? `v${currentVer} • ⬆ v${updateInfo.latest_version}`
+      : `v${currentVer}`;
+  }
+  pillEl.classList.toggle("has-update", avail);
+  pillEl.title = avail
+    ? `Update available: v${updateInfo.latest_version} — click to view & install`
+    : `FindTrails v${currentVer || ""} — click to check for updates`;
+}
 
 async function checkAppUpdate(force = false, showFeedback = false) {
+  _lastUpdateCheckAt = Date.now();
   try {
     const info = await api(`/api/update/check?force=${force ? "true" : "false"}`);
     latestUpdateInfo = info;
-    const verEl = document.getElementById("app-version-label");
-    if (verEl && info.current_version) verEl.textContent = `v${info.current_version}`;
-    const cornerVer = document.getElementById("version-corner-badge");
-    if (cornerVer && info.current_version) cornerVer.textContent = `FindTrails v${info.current_version}`;
+    _updateVersionPillUI(info.current_version, info);
 
     const pill = document.getElementById("btn-open-update");
     if (info.update_available) {
@@ -14652,8 +14683,18 @@ async function checkAppUpdate(force = false, showFeedback = false) {
         pill.textContent = `⬆ Update v${info.latest_version}`;
         pill.classList.remove("hidden");
       }
+      const installerReady = !info.is_frozen || Boolean(info.asset_url);
       if (showFeedback) {
+        _setNotifiedUpdateVersion(info.latest_version);
         openUpdateModal();
+      } else if (installerReady && _getNotifiedUpdateVersion() !== String(info.latest_version || "")) {
+        if (!_hasOpenModal()) {
+          _setNotifiedUpdateVersion(info.latest_version);
+          openUpdateModal();
+        } else {
+          _setNotifiedUpdateVersion(info.latest_version);
+          toast(`FindTrails v${info.latest_version} is available — click the version pill or Update button to upgrade.`, "ok");
+        }
       }
     } else {
       if (pill) pill.classList.add("hidden");
@@ -14693,6 +14734,26 @@ function openUpdateModal() {
 }
 
 document.getElementById("btn-open-update").addEventListener("click", openUpdateModal);
+document.getElementById("version-corner-badge")?.addEventListener("click", async () => {
+  if (latestUpdateInfo?.update_available) {
+    openUpdateModal();
+    return;
+  }
+  const btn = document.getElementById("version-corner-badge");
+  const prevTxt = btn?.textContent || "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Checking…";
+  }
+  try {
+    await checkAppUpdate(true, true);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      if (btn.textContent === "Checking…") btn.textContent = prevTxt;
+    }
+  }
+});
 document.getElementById("btn-close-update").addEventListener("click", () => {
   document.getElementById("update-modal").classList.add("hidden");
 });
@@ -15304,6 +15365,20 @@ async function loadTripMemberships() {
   } catch { /* badge is decorative; never block the library */ }
 }
 
+function _fmtTripModifiedCompact(isoStr) {
+  if (!isoStr) return { short: "", full: "" };
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return { short: "", full: "" };
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  const opts = sameYear
+    ? { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }
+    : { month: "short", day: "numeric", year: "2-digit", hour: "numeric", minute: "2-digit" };
+  return {
+    short: d.toLocaleString(undefined, opts),
+    full: d.toLocaleString(),
+  };
+}
+
 function renderTripsList() {
   _renderPendingAreaAttachBanner();
   const el = document.getElementById("trips-list");
@@ -15340,6 +15415,10 @@ function renderTripsList() {
         ? `Share trip (${liveLink.expiry_label || "active link ready"}) — link + QR, copy file, reveal, or download`
         : "Share trip — free upload link + QR code, copy file, reveal, or download")
       : "Add at least one trail to share this trip";
+    const mod = _fmtTripModifiedCompact(trip.updated_at || trip.created_at);
+    const modHtml = mod.short
+      ? `<div class="trip-card-updated" title="Last modified: ${escapeHtml(mod.full)}">${escapeHtml(mod.short)}</div>`
+      : "";
     return `
     <article class="card trip-card ${trip.archived ? "archived" : ""}" data-trip-id="${tid}" tabindex="0" role="button" aria-label="Open trip ${escapeHtml(trip.name)}">
       <div class="trip-card-head">
@@ -15358,6 +15437,7 @@ function renderTripsList() {
         ${trip.total_est_minutes ? `<span title="Estimated total moving time at your pace settings">⏱ ~${escapeHtml(fmtRawDuration(trip.total_est_minutes))}</span>` : ""}
       </div>
       ${trip.notes ? `<p class="trip-card-notes">${escapeHtml(trip.notes)}</p>` : ""}
+      ${modHtml}
     </article>`;
   }).join("");
 }
@@ -19916,9 +19996,20 @@ function _scheduleQueuePoll() {
   }, _pollDelay("queue"));
 }
 
+function _scheduleUpdatePoll() {
+  clearTimeout(_updatePollTimer);
+  _updatePollTimer = setTimeout(async () => {
+    if (!document.hidden) {
+      await checkAppUpdate(false, false);
+    }
+    _scheduleUpdatePoll();
+  }, UPDATE_CHECK_INTERVAL_MS);
+}
+
 function startPollingLoops() {
   _scheduleHeartbeat();
   _scheduleQueuePoll();
+  _scheduleUpdatePoll();
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) return;
     _lastUserActivity = Date.now();
@@ -19926,6 +20017,10 @@ function startPollingLoops() {
     pollQueue();
     _scheduleHeartbeat();
     _scheduleQueuePoll();
+    if (Date.now() - _lastUpdateCheckAt >= UPDATE_CHECK_INTERVAL_MS) {
+      checkAppUpdate(false, false);
+      _scheduleUpdatePoll();
+    }
   });
 }
 
@@ -19944,10 +20039,7 @@ function startPollingLoops() {
   loadTripMemberships();
   api("/api/health", { timeoutMs: 5000 }).then((h) => {
     if (h && h.version) {
-      const verEl = document.getElementById("app-version-label");
-      if (verEl) verEl.textContent = `v${h.version}`;
-      const cornerVer = document.getElementById("version-corner-badge");
-      if (cornerVer) cornerVer.textContent = `FindTrails v${h.version}`;
+      _updateVersionPillUI(h.version, latestUpdateInfo);
     }
   }).catch(() => {});
   startPollingLoops();

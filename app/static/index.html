@@ -14,8 +14,11 @@
   <header class="topbar">
     <div class="brand">
       <img class="brand-icon" src="/static/favicon.svg?v=__FT_ASSET_TOKEN__" alt="" aria-hidden="true" width="28" height="28" />
-      <div>
-        <h1>FindTrails</h1>
+      <div class="brand-text">
+        <div class="brand-title-row">
+          <h1>FindTrails</h1>
+          <button class="pill pill-btn version-pill" id="version-corner-badge" type="button" title="FindTrails version — click to check for updates">v…</button>
+        </div>
         <span class="subtitle" id="header-stats">Loading library...</span>
       </div>
       <span class="pill server-pill online" id="server-pill" title="Local server connection status">● Local Server: Online</span>
@@ -1651,8 +1654,6 @@
       <button class="btn btn-primary" id="btn-retry-server" type="button">Retry Connection</button>
     </div>
   </div>
-
-  <div id="version-corner-badge" class="version-corner-badge">FindTrails</div>
 
   <!-- MAP RIGHT-CLICK CONTEXT MENU -->
   <div id="map-context-menu" class="map-context-menu hidden" role="menu">
