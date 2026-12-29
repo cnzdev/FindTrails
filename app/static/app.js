@@ -5664,7 +5664,9 @@ function _syncUnnamedToggleGlow(surface, { forceGlow = false } = {}) {
     excludedCount >= 3 ||
     (excludedCount >= 1 && visibleCount <= 2)
   );
-  lbl.classList.toggle("unnamed-toggle-glow", shouldGlow);
+  // Craig clarification: glow ONLY the enable checkbox text — never the
+  // unnamed trail lines themselves (no map clutter).
+  lbl.querySelector(".unnamed-toggle-text")?.classList.toggle("unnamed-toggle-glow", shouldGlow);
 }
 
 function _enableExploreUnnamedFromHint() {

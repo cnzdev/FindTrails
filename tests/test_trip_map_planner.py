@@ -544,3 +544,19 @@ def test_unnamed_trails_excluded_count_hit_and_glow_ui(monkeypatch, tmp_path) ->
 
 
 
+
+
+def test_unnamed_glow_is_checkbox_text_only() -> None:
+    """Craig clarification (#8): only the enable checkbox TEXT glows,
+    never every unmarked trail line on the map."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "app/static/index.html").read_text()
+    js = (root / "app/static/app.js").read_text()
+    css = (root / "app/static/styles.css").read_text()
+    assert html.count('class="unnamed-toggle-text"') == 2
+    assert 'querySelector(".unnamed-toggle-text")?.classList.toggle("unnamed-toggle-glow"' in js
+    assert "lbl.classList.toggle" not in js
+    assert ".unnamed-toggle-text.unnamed-toggle-glow" in css
+    glow_block = css.split(".unnamed-toggle-text.unnamed-toggle-glow {", 1)[1].split("}", 1)[0]
+    assert "border" not in glow_block and "background" not in glow_block
