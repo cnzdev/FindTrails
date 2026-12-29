@@ -16415,9 +16415,18 @@ function _isConnectorTrail(member) {
   return String(member?.source || "").trim().toLowerCase() === "connector";
 }
 
+function _isDirectJunctionConnector(conn) {
+  if (!conn || conn.status !== "ok") return false;
+  const distM = Number(conn.distance_km || 0) * 1000;
+  return distM <= TRIP_DIRECT_JUNCTION_M || /direct trailhead junction/i.test(String(conn.summary || ""));
+}
+
 function _tripSequenceLabels(trip) {
   // Real trails get #1, #2, #3...; promoted or auto connectors after #N get #Na, #Nb...
+  // Visible auto-connector boxes advance subIdx so a promoted connector immediately
+  // following never duplicates the same #Na label; <=30 m direct junctions do not.
   const trails = trip?.trails || [];
+  const connByLeg = new Map((trip?.connectors || []).map((c) => [Number(c.leg_index), c]));
   const trailLabelById = new Map();
   const legLabelByIndex = new Map();
   let realNum = 0;
@@ -16436,6 +16445,18 @@ function _tripSequenceLabels(trip) {
     // Auto-connector leg immediately following trail i continues the #N{letter} suffix
     const legLetter = String.fromCharCode(97 + (subIdx % 26));
     legLabelByIndex.set(i, realNum > 0 ? `#${realNum}${legLetter}` : `#0${legLetter}`);
+    if (i < trails.length - 1) {
+      const legConn = connByLeg.get(i);
+      const hasVisibleBox = legConn
+        ? !_isDirectJunctionConnector(legConn)
+        : (() => {
+            const gapM = _tripLegGapMeters(m, trails[i + 1]);
+            return gapM != null && gapM > TRIP_DIRECT_JUNCTION_M;
+          })();
+      if (hasVisibleBox) {
+        subIdx += 1;
+      }
+    }
   }
   return { trailLabelById, legLabelByIndex };
 }
@@ -16538,7 +16559,14 @@ function renderTripDetail(fitMap = true) {
         const rowColor = _isConnectorTrail(m) ? TRIP_CONNECTOR_COLOR : color;
         let betweenHtml = "";
         if (legConn) {
-          betweenHtml = _tripConnectorLegHtml(trip, legConn, orderIdx, legLabel, { isReturn: isLastTrail });
+          if (_isDirectJunctionConnector(legConn)) {
+            const directM = Math.round(Number(legConn.distance_km || 0) * 1000);
+            betweenHtml = isLastTrail
+              ? _tripReturnDirectHtml(trip, orderIdx, directM)
+              : _tripDirectJunctionHtml(trip, orderIdx, directM);
+          } else {
+            betweenHtml = _tripConnectorLegHtml(trip, legConn, orderIdx, legLabel, { isReturn: isLastTrail });
+          }
         } else if (!isLastTrail) {
           const nextTrail = trip.trails[orderIdx + 1];
           const gapM = _tripLegGapMeters(m, nextTrail);
