@@ -15755,6 +15755,68 @@ function _tripDirectJunctionHtml(trip, legIdx, gapM) {
   return `<div class="trip-connector-direct" title="${escapeHtml(fromName)} ends ${mRounded} m from ${escapeHtml(toName)} start — already connected">✓ #${legIdx + 1} → #${legIdx + 2} Connected directly (${mRounded} m)</div>`;
 }
 
+function _tripWizardInlineHtml(trip, legIdx, conn = null) {
+  const wiz = tripsState.connectWizard;
+  const trails = trip?.trails || [];
+  const totalLegs = Math.max(0, trails.length - 1);
+  if (!wiz || Number(wiz.legIdx) !== Number(legIdx) || totalLegs < 1) return "";
+  const idx = Number(legIdx);
+  const stepBadge = `<span class="trip-wizard-step-badge">Leg ${idx + 1} of ${totalLegs}</span>`;
+  if (wiz.phase === "checking" || wiz.phase === "routing") {
+    const title = wiz.phase === "checking"
+      ? `Checking #${idx + 1} → #${idx + 2}…`
+      : `Finding routes for #${idx + 1} → #${idx + 2}…`;
+    const msg = wiz.phase === "checking"
+      ? "Checking if trails connect or benefit from reversing direction…"
+      : "Searching 3D terrain & OSM paths between these two trails…";
+    return `
+      <div class="trip-leg-wizard-inline">
+        <div>${stepBadge}<strong>⏳ ${escapeHtml(title)}</strong></div>
+        <div class="muted small">${escapeHtml(msg)}</div>
+      </div>`;
+  }
+  if (wiz.phase === "reversal") {
+    const props = wiz.proposals || [];
+    return `
+      <div class="trip-leg-wizard-inline trip-leg-wizard-reversal">
+        <div>${stepBadge}<strong>⇄ Shorter Connection Detected</strong></div>
+        <div class="muted small">Reversing the trail(s) below shrinks or eliminates this gap:</div>
+        <div style="display:flex;flex-direction:column;gap:4px;">
+          ${props.map((p) => `
+            <label class="checkbox-inline small">
+              <input type="checkbox" class="trip-wiz-rev-check" data-trail-id="${Number(p.trail_id)}" data-proposed="${p.proposed_reversed ? "1" : "0"}" checked />
+              <span><b>${escapeHtml(p.name)}</b> — ${escapeHtml(p.reason)}</span>
+            </label>`).join("")}
+        </div>
+        <div class="trip-banner-actions">
+          <button class="btn btn-sm btn-primary" type="button" data-trip-action="wizard-apply-reversals">✓ Reverse Checked &amp; Continue</button>
+          <button class="btn btn-sm" type="button" data-trip-action="wizard-skip-reversals">Keep Directions &amp; Find Routes</button>
+          <button class="btn btn-sm btn-ghost" type="button" data-trip-action="wizard-stop">Stop</button>
+        </div>
+      </div>`;
+  }
+  if (wiz.phase === "choosing") {
+    const nextLeg = _findNextUnconnectedWizardLeg(trip, wiz, idx + 1);
+    const nextLabel = nextLeg >= 0
+      ? `✓ Use Selected & Next (#${nextLeg + 1} → #${nextLeg + 2}) →`
+      : "✓ Use Selected & Finish";
+    const isOk = conn?.status === "ok";
+    const actionBtns = isOk
+      ? `<button class="btn btn-sm btn-primary" type="button" data-trip-action="wizard-next-leg">${escapeHtml(nextLabel)}</button>
+         ${nextLeg >= 0 ? `<button class="btn btn-sm btn-ghost" type="button" data-trip-action="wizard-skip-leg">Skip Leg</button>` : ""}
+         <button class="btn btn-sm btn-ghost" type="button" data-trip-action="wizard-stop">Stop</button>`
+      : `<button class="btn btn-sm btn-primary" type="button" data-trip-action="wizard-retry-leg">↻ Retry with Rules</button>
+         <button class="btn btn-sm" type="button" data-trip-action="wizard-skip-leg">${nextLeg >= 0 ? `Skip & Next (#${nextLeg + 1} → #${nextLeg + 2}) →` : "Finish"}</button>
+         <button class="btn btn-sm btn-ghost" type="button" data-trip-action="wizard-stop">Stop</button>`;
+    return `
+      <div class="trip-leg-wizard-inline trip-leg-wizard-choose">
+        <div class="small">${stepBadge}<strong>${isOk ? "Pick your preferred route above, then continue:" : "⚠ Leg flagged — adjust rules below to retry, or skip:"}</strong></div>
+        <div class="trip-banner-actions">${actionBtns}</div>
+      </div>`;
+  }
+  return "";
+}
+
 function _tripPlaceholderLegHtml(trip, legIdx, legLabel, gapM) {
   const fromName = trip.trails?.[legIdx]?.name || `Trail #${legIdx + 1}`;
   const toName = trip.trails?.[legIdx + 1]?.name || `Trail #${legIdx + 2}`;
@@ -15764,17 +15826,23 @@ function _tripPlaceholderLegHtml(trip, legIdx, legLabel, gapM) {
   const distMi = (distKm * 0.621371).toFixed(distKm < 0.16 ? 3 : 2);
   const isSel = tripsState.selectedPlaceholderLeg === Number(legIdx);
   const isWiz = tripsState.connectWizard?.legIdx === Number(legIdx);
+  const isRev = isWiz && tripsState.connectWizard?.phase === "reversal";
+  const wizInline = _tripWizardInlineHtml(trip, legIdx, null);
+  const actionsHtml = isWiz
+    ? ""
+    : `<div class="trip-connector-leg-actions">
+        <button class="btn btn-sm btn-primary" type="button" data-trip-action="connect-single-leg" data-leg="${Number(legIdx)}" title="Find real trail/road routes for #${legIdx + 1} → #${legIdx + 2}">🔍 Connect</button>
+        <button class="btn btn-sm btn-ghost" type="button" data-trip-action="focus-placeholder" data-leg="${Number(legIdx)}" title="Locate this straight-line gap on the map">Locate</button>
+      </div>`;
   return `
-    <div class="trip-connector-leg leg-placeholder ${isSel ? "selected" : ""} ${isWiz ? "wizard-active" : ""}" data-placeholder-leg="${Number(legIdx)}" role="button" tabindex="0" title="Straight-line placeholder for unconnected gap #${legIdx + 1} → #${legIdx + 2}. Click to locate on map.">
+    <div class="trip-connector-leg leg-placeholder ${isSel ? "selected" : ""} ${isWiz ? "wizard-active" : ""} ${isRev ? "wizard-reversal" : ""}" data-placeholder-leg="${Number(legIdx)}" role="button" tabindex="0" title="Straight-line placeholder for unconnected gap #${legIdx + 1} → #${legIdx + 2}. Click to locate on map.">
       <div>
         <strong>⋯ ${escapeHtml(tag)} Straight-Line Placeholder</strong>
         <span class="muted small">(${escapeHtml(fromName)} → ${escapeHtml(toName)})</span>
         <div class="muted small" style="margin-top:2px;">📏 ${distMi} mi (${distM.toLocaleString()} m) straight-line gap • not yet routed</div>
       </div>
-      <div class="trip-connector-leg-actions">
-        <button class="btn btn-sm btn-primary" type="button" data-trip-action="connect-single-leg" data-leg="${Number(legIdx)}" title="Find real trail/road routes for #${legIdx + 1} → #${legIdx + 2}">🔍 Connect</button>
-        <button class="btn btn-sm btn-ghost" type="button" data-trip-action="focus-placeholder" data-leg="${Number(legIdx)}" title="Locate this straight-line gap on the map">Locate</button>
-      </div>
+      ${wizInline}
+      ${actionsHtml}
     </div>`;
 }
 
@@ -15785,6 +15853,8 @@ function _tripConnectorLegHtml(trip, conn, legIdx, legLabel = "") {
   const cls = conn.status === "ok" ? "" : conn.status === "exceeds_cap" ? "leg-cap" : "leg-blocked";
   const isSel = tripsState.selectedConnectorLeg === Number(legIdx);
   const isWiz = tripsState.connectWizard?.legIdx === Number(legIdx);
+  const isRev = isWiz && tripsState.connectWizard?.phase === "reversal";
+  const wizInline = _tripWizardInlineHtml(trip, legIdx, conn);
   const icon = conn.status === "ok" ? "🔗" : conn.status === "exceeds_cap" ? "🚗" : "⚠";
   const statsHtml = _formatConnectorStatsHtml(conn);
   const usedTrailsHtml = _connectorUsedTrailsHtml(conn, legIdx);
@@ -15816,7 +15886,7 @@ function _tripConnectorLegHtml(trip, conn, legIdx, legLabel = "") {
         style="border-color:${meta.color};">${dot}<strong>${escapeHtml(meta.label)}</strong> <span>${escapeHtml(stats)}</span>${v.selected ? " ✓" : ""}</button>`;
     }).join("") + `</div>` : "";
   return `
-    <div class="trip-connector-leg ${cls} ${isSel ? "selected" : ""} ${isWiz ? "wizard-active" : ""}" data-connector-leg="${Number(legIdx)}" role="button" tabindex="0" title="Click to highlight and locate Connector ${escapeHtml(tag)} on the map">
+    <div class="trip-connector-leg ${cls} ${isSel ? "selected" : ""} ${isWiz ? "wizard-active" : ""} ${isRev ? "wizard-reversal" : ""}" data-connector-leg="${Number(legIdx)}" role="button" tabindex="0" title="Click to highlight and locate Connector ${escapeHtml(tag)} on the map">
       <div>
         <strong>${icon} ${escapeHtml(tag)} Connector</strong>
         <span class="muted small">(${escapeHtml(fromName)} → ${escapeHtml(toName)})</span>
@@ -15826,6 +15896,7 @@ function _tripConnectorLegHtml(trip, conn, legIdx, legLabel = "") {
         ${chips}
         ${warnTxt}
       </div>
+      ${wizInline}
       <div class="trip-connector-leg-actions">
         ${okActions}
         <button class="btn btn-sm btn-ghost" type="button" data-trip-action="focus-connector" data-leg="${Number(legIdx)}" title="Show this connector on the map">Locate</button>
@@ -18911,111 +18982,31 @@ function _findNextUnconnectedWizardLeg(trip, wiz, afterLegIdx) {
   return -1;
 }
 
-function _renderTripConnectWizardBanner({ focus = false } = {}) {
-  const el = document.getElementById("trip-connect-wizard");
-  if (!el) return;
-  const trip = tripsState.current;
+function _focusActiveWizardBox({ pulse = true } = {}) {
   const wiz = tripsState.connectWizard;
-  const trails = trip?.trails || [];
-  const totalLegs = Math.max(0, trails.length - 1);
-  if (!trip || !wiz || totalLegs < 1 || wiz.legIdx < 0 || wiz.legIdx >= totalLegs) {
+  if (!wiz) return;
+  const idx = Number(wiz.legIdx);
+  const box = document.querySelector(`.trip-connector-leg[data-connector-leg="${idx}"]`)
+    || document.querySelector(`.trip-connector-leg[data-placeholder-leg="${idx}"]`);
+  if (!box) return;
+  if (pulse) {
+    box.classList.remove("banner-attention");
+    void box.offsetWidth;
+    box.classList.add("banner-attention");
+  }
+  try { box.scrollIntoView({ behavior: "smooth", block: "nearest" }); } catch {}
+}
+
+function _renderTripConnectWizardBanner({ focus = false } = {}) {
+  // Reversal prompts, route options, and step-by-step controls now render
+  // directly inside each connector/placeholder box between the selected trails.
+  const el = document.getElementById("trip-connect-wizard");
+  if (el) {
     el.classList.add("hidden");
     el.classList.remove("banner-attention");
     el.innerHTML = "";
-    return;
   }
-  const legIdx = wiz.legIdx;
-  const fromTrail = trails[legIdx];
-  const toTrail = trails[legIdx + 1];
-  const fromName = fromTrail?.name || `Trail #${legIdx + 1}`;
-  const toName = toTrail?.name || `Trail #${legIdx + 2}`;
-  const stepBadge = `<span class="trip-wizard-step-badge">Leg ${legIdx + 1} of ${totalLegs}</span>`;
-  el.classList.remove("hidden");
-
-  if (wiz.phase === "checking" || wiz.phase === "routing") {
-    const statusMsg = wiz.phase === "checking"
-      ? `Checking if #${legIdx + 1} and #${legIdx + 2} connect or benefit from reversing direction…`
-      : `Searching 3D terrain & OSM paths between #${legIdx + 1} and #${legIdx + 2}…`;
-    el.innerHTML = `
-      <div>
-        ${stepBadge}<strong>⏳ Connecting #${legIdx + 1} → #${legIdx + 2}</strong>
-        <div class="muted small">${escapeHtml(fromName)} → ${escapeHtml(toName)}</div>
-        <div class="muted small" style="margin-top:3px;">${escapeHtml(statusMsg)}</div>
-      </div>`;
-  } else if (wiz.phase === "reversal") {
-    const props = wiz.proposals || [];
-    el.innerHTML = `
-      <div>
-        ${stepBadge}<strong>⇄ Shorter Connection for #${legIdx + 1} → #${legIdx + 2}</strong>
-        <div class="muted small">${escapeHtml(fromName)} → ${escapeHtml(toName)}</div>
-        <div class="muted small" style="margin-top:2px;">Reversing the trail(s) below shrinks or eliminates this gap:</div>
-      </div>
-      <div style="display:flex;flex-direction:column;gap:5px;">
-        ${props.map((p) => `
-          <label class="checkbox-inline small">
-            <input type="checkbox" class="trip-wiz-rev-check" data-trail-id="${Number(p.trail_id)}" data-proposed="${p.proposed_reversed ? "1" : "0"}" checked />
-            <span><b>${escapeHtml(p.name)}</b> — ${escapeHtml(p.reason)}</span>
-          </label>`).join("")}
-      </div>
-      <div class="trip-banner-actions">
-        <button class="btn btn-sm btn-primary" type="button" data-trip-action="wizard-apply-reversals">✓ Reverse Checked &amp; Continue</button>
-        <button class="btn btn-sm" type="button" data-trip-action="wizard-skip-reversals">Keep Directions &amp; Find Routes</button>
-        <button class="btn btn-sm btn-ghost" type="button" data-trip-action="wizard-stop">Stop</button>
-      </div>`;
-  } else if (wiz.phase === "choosing") {
-    const conn = (trip.connectors || []).find((c) => Number(c.leg_index) === legIdx);
-    const nextLeg = _findNextUnconnectedWizardLeg(trip, wiz, legIdx + 1);
-    const nextLabel = nextLeg >= 0
-      ? `✓ Use Selected & Next (#${nextLeg + 1} → #${nextLeg + 2}) →`
-      : "✓ Use Selected & Finish";
-    const variants = _sortConnectorVariants(Array.isArray(conn?.variants) ? conn.variants : []);
-    const chipsHtml = variants.length > 1
-      ? `<div class="connector-variant-chips" role="group" aria-label="Choose route for leg ${legIdx + 1} to ${legIdx + 2}">` +
-        variants.map((v) => {
-          const meta = CONNECTOR_PROFILE_META[v.profile] || { label: v.profile_label || v.profile, color: "#c084fc" };
-          const dot = `<i class="legend-dot" style="background:${meta.color};"></i>`;
-          if (v.status === "deduped") {
-            const into = CONNECTOR_PROFILE_META[v.deduped_into]?.label || v.deduped_into;
-            return `<span class="connector-variant-chip deduped" title="${escapeHtml(meta.label)} found the same route as ${escapeHtml(into)}">${dot}${escapeHtml(meta.label)} <span class="muted">= ${escapeHtml(into)}</span></span>`;
-          }
-          if (v.status !== "ok") {
-            return `<span class="connector-variant-chip deduped" title="${escapeHtml(v.summary || v.status)}">${dot}${escapeHtml(meta.label)} <span class="muted">blocked</span></span>`;
-          }
-          const stats = `${fmtDist(v.distance_km)} • ↗ ${fmtElev(v.elevation_gain_m)} • ${Math.round(v.on_network_pct || 0)}% mapped`;
-          return `<button type="button" class="connector-variant-chip ${v.selected ? "selected" : ""}"
-            data-trip-action="select-connector-variant" data-leg="${legIdx}" data-profile="${escapeHtml(v.profile)}"
-            aria-pressed="${v.selected ? "true" : "false"}"
-            style="border-color:${meta.color};">${dot}<strong>${escapeHtml(meta.label)}</strong> <span>${escapeHtml(stats)}</span>${v.selected ? " ✓" : ""}</button>`;
-        }).join("") + `</div>`
-      : "";
-    const usedHtml = conn ? _connectorUsedTrailsHtml(conn, legIdx) : "";
-    const statsHtml = conn ? _formatConnectorStatsHtml(conn) : "";
-    const isOk = conn?.status === "ok";
-    const actionBtns = isOk
-      ? `<button class="btn btn-sm btn-primary" type="button" data-trip-action="wizard-next-leg">${escapeHtml(nextLabel)}</button>
-         ${nextLeg >= 0 ? `<button class="btn btn-sm btn-ghost" type="button" data-trip-action="wizard-skip-leg">Skip Leg</button>` : ""}
-         <button class="btn btn-sm btn-ghost" type="button" data-trip-action="wizard-stop">Stop</button>`
-      : `<button class="btn btn-sm btn-primary" type="button" data-trip-action="wizard-retry-leg">↻ Retry with Rules</button>
-         <button class="btn btn-sm" type="button" data-trip-action="wizard-skip-leg">${nextLeg >= 0 ? `Skip & Next (#${nextLeg + 1} → #${nextLeg + 2}) →` : "Finish"}</button>
-         <button class="btn btn-sm btn-ghost" type="button" data-trip-action="wizard-stop">Stop</button>`;
-    el.innerHTML = `
-      <div>
-        ${stepBadge}<strong>${isOk ? "Choose Route" : "⚠ Leg Flagged"}: #${legIdx + 1} → #${legIdx + 2}</strong>
-        <div class="muted small">${escapeHtml(fromName)} → ${escapeHtml(toName)}</div>
-        ${statsHtml}
-        <div class="muted small" style="margin-top:2px;">${escapeHtml(conn?.summary || "Select your preferred route below, then continue to the next leg.")}</div>
-        ${usedHtml}
-        ${chipsHtml}
-      </div>
-      <div class="trip-banner-actions">${actionBtns}</div>`;
-  }
-
-  if (focus) {
-    el.classList.remove("banner-attention");
-    void el.offsetWidth;
-    el.classList.add("banner-attention");
-    try { el.scrollIntoView({ behavior: "smooth", block: "nearest" }); } catch {}
-  }
+  if (focus) _focusActiveWizardBox({ pulse: true });
 }
 
 function _renderTripReversalBanner({ focus = false } = {}) {
@@ -19171,12 +19162,12 @@ async function _advanceConnectWizard(fromLegIdx = 0) {
     if (proposals.length > 0) {
       wiz.phase = "reversal";
       wiz.proposals = proposals;
-      _renderTripConnectorPanel(tripsState.current);
-      _renderTripConnectWizardBanner({ focus: true });
+      renderTripDetail(false);
+      _focusActiveWizardBox({ pulse: true });
       const skippedMsg = directAutoConnected
         ? `✓ ${directAutoConnected} leg(s) already connected. `
         : "";
-      toast(`${skippedMsg}Leg #${i + 1} → #${i + 2}: confirm suggested trail reversal below.`);
+      toast(`${skippedMsg}Leg #${i + 1} → #${i + 2}: confirm suggested trail reversal in its connector box.`);
       return;
     }
 
@@ -19210,8 +19201,8 @@ async function _routeWizardLeg(legIdx) {
   wiz.phase = "routing";
   wiz.proposals = [];
   tripsState.connectorBusy = true;
-  _renderTripConnectorPanel(trip);
-  _renderTripConnectWizardBanner({ focus: true });
+  renderTripDetail(false);
+  _focusActiveWizardBox({ pulse: false });
   try {
     const rules = _collectConnectorRulesFromUI();
     try {
@@ -19247,7 +19238,7 @@ async function _routeWizardLeg(legIdx) {
     _renderTripConnectWizardBanner({ focus: true });
     const conn = (res.trip.connectors || []).find((c) => Number(c.leg_index) === Number(legIdx));
     if (conn?.status === "ok") {
-      toast(`Leg #${Number(legIdx) + 1} → #${Number(legIdx) + 2} routed — choose your preferred path below.`);
+      toast(`Leg #${Number(legIdx) + 1} → #${Number(legIdx) + 2} routed — pick your preferred route in its connector box.`);
     } else {
       toast(`Leg #${Number(legIdx) + 1} → #${Number(legIdx) + 2} hit a rule/barrier limit — adjust rules to retry or skip.`, "warn");
     }
@@ -19257,8 +19248,8 @@ async function _routeWizardLeg(legIdx) {
     toast(`Connector routing failed: ${err.message}`, "err");
     if (tripsState.connectWizard) {
       tripsState.connectWizard.phase = "choosing";
-      _renderTripConnectorPanel(tripsState.current || trip);
-      _renderTripConnectWizardBanner({ focus: true });
+      renderTripDetail(false);
+      _focusActiveWizardBox({ pulse: true });
     }
   }
 }

@@ -371,7 +371,11 @@ def test_frontend_wiring_and_standalone_pyinstaller_safety() -> None:
     assert "function _advanceConnectWizard(" in js
     assert "function _routeWizardLeg(" in js
     assert "function _tripPlaceholderLegHtml(" in js
+    assert "function _tripWizardInlineHtml(" in js
+    assert "function _focusActiveWizardBox(" in js
     assert "function _focusTripPlaceholder(" in js
+    assert ".trip-leg-wizard-inline" in css
+    assert ".trip-connector-leg.wizard-reversal" in css
     assert "_renderTripConnectWizardBanner({ focus: true })" in js
     assert "function saveTripCombinedGpx(" in js
     assert "function _initTripWorkspaceResizer(" in js
