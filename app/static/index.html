@@ -1316,6 +1316,13 @@
           <button class="btn btn-sm" id="btn-ed-seg-up" type="button" disabled title="Move the selected segment earlier in the order">↑ Seg Up</button>
           <button class="btn btn-sm" id="btn-ed-seg-down" type="button" disabled title="Move the selected segment later in the order">↓ Seg Down</button>
         </div>
+        <div class="editor-tool-group" id="ed-seg-range-group" title="Bulk delete or keep a contiguous range of segments (1-based)">
+          <label class="small muted">Segs
+            <input type="number" id="ed-seg-range-from" min="1" max="1" value="1" disabled style="width:52px;" aria-label="Start segment number" />–<input type="number" id="ed-seg-range-to" min="1" max="1" value="1" disabled style="width:52px;" aria-label="End segment number" />
+          </label>
+          <button class="btn btn-sm" id="btn-ed-seg-range-del" type="button" disabled title="Delete all segments in this inclusive range">🗑 Del Range</button>
+          <button class="btn btn-sm" id="btn-ed-seg-range-keep" type="button" disabled title="Keep only the segments in this inclusive range">✓ Keep Range</button>
+        </div>
         <div class="editor-tool-group">
           <label class="small muted"><span id="ed-seg-trim-label">Seg trim:</span>
             start <input type="range" id="ed-seg-trim-start" min="0" max="0" value="0" disabled title="Points trimmed from the start of the selected segment" />
@@ -1327,10 +1334,16 @@
       <div class="editor-trim-row">
         <label class="small muted">Trim Start: <input type="range" id="ed-trim-start" min="0" max="0" value="0" aria-label="Trim start, points removed from the start of the trail" aria-valuetext="0 points trimmed from start" />
           <span id="ed-trim-start-readout">nothing removed</span></label>
-        <button class="btn btn-sm" id="btn-ed-trim-start-click" type="button" title="Then click a point on the first segment: everything before it is trimmed">⌖ Trim start to click</button>
+        <button class="btn btn-sm" id="btn-ed-trim-start-click" type="button" title="Click any point on any segment: everything before it is trimmed">⌖ Trim start to click</button>
         <label class="small muted">Trim End: <input type="range" id="ed-trim-end" min="0" max="0" value="0" aria-label="Trim end, points removed from the end of the trail" aria-valuetext="0 points trimmed from end" />
           <span id="ed-trim-end-readout">nothing removed</span></label>
-        <button class="btn btn-sm" id="btn-ed-trim-end-click" type="button" title="Then click a point on the last segment: everything after it is trimmed">⌖ Trim end to click</button>
+        <button class="btn btn-sm" id="btn-ed-trim-end-click" type="button" title="Click any point on any segment: everything after it is trimmed">⌖ Trim end to click</button>
+        <button class="btn btn-sm" id="btn-ed-extract-center" type="button" title="Click two cut points anywhere along the trail (across any segments) to keep only the center section between them">✂ Extract Center</button>
+        <span class="small hidden" id="ed-center-preview-bar" style="display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:6px;background:rgba(56,189,248,0.14);border:1px solid rgba(56,189,248,0.45);color:#bae6fd;">
+          <span id="ed-center-preview-text"></span>
+          <button class="btn btn-sm btn-primary" id="btn-ed-center-apply" type="button" disabled>✓ Apply Cut</button>
+          <button class="btn btn-sm btn-ghost" id="btn-ed-center-cancel" type="button">✕ Cancel</button>
+        </span>
         <span class="small muted editor-origin-legend" aria-label="Segment origin legend">
           <span class="editor-legend-item"><i class="editor-legend-line editor-legend-original" aria-hidden="true"></i>Original (solid line)</span>
           <span class="editor-legend-item"><i class="editor-legend-line editor-legend-modified" aria-hidden="true"></i>Modified (dashed line)</span>

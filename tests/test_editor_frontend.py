@@ -348,3 +348,136 @@ def test_editor_wiring_source():
     assert "only 1 point and cannot" in JS
     assert "_finishEditorDraftSegment(); // pushes undo; auto-joins" in JS
     assert "onclick=" not in JS and "onclick=" not in HTML
+
+
+def test_editor_multi_segment_center_cut_trim_and_bulk_range():
+    import json
+    import subprocess
+
+    pure = JS.split("/* editor-segment-pure:start", 1)[1].split("/* editor-segment-pure:end */", 1)[0]
+    pure = pure[pure.index("\n") + 1 :]
+    script = pure + r"""
+// 1) 170-segment contiguous stitched trail (~2,295 pts, MTB 2-like)
+const segs170 = [];
+const orig170 = [];
+let x = -111.90;
+for (let s = 0; s < 170; s++) {
+  const seg = [];
+  for (let i = 0; i < 14; i++) {
+    const lon = Number((x + i * 0.0001).toFixed(6));
+    seg.push({ lat: 33.50, lon, ele: 400 + s * 2 + i * 0.5, time: null });
+  }
+  x = seg[seg.length - 1].lon;
+  segs170.push(seg);
+  orig170.push("original");
+}
+// Cut from middle of seg 23 (index 22) to middle of seg 85 (index 84), clicked in reverse order!
+const ptA = segs170[84][6];
+const ptB = segs170[22][5];
+const locA = _nearestFlattenedLocationJs(segs170, ptA.lat, ptA.lon + 0.00005);
+const locB = _nearestFlattenedLocationJs(segs170, ptB.lat, ptB.lon + 0.00005);
+const extracted170 = _extractCenterRangeJs(segs170, orig170, locA, locB, 60);
+
+// 2) Trim start & trim end on middle segments of a 5-segment trail
+const segs5 = segs170.slice(0, 5);
+const orig5 = orig170.slice(0, 5);
+const midLocStart = _nearestFlattenedLocationJs(segs5, segs5[2][4].lat, segs5[2][4].lon);
+const trimmedStart = _trimAcrossSegmentsJs(segs5, orig5, "start", midLocStart);
+const midLocEnd = _nearestFlattenedLocationJs(segs5, segs5[3][8].lat, segs5[3][8].lon);
+const trimmedEnd = _trimAcrossSegmentsJs(segs5, orig5, "end", midLocEnd);
+
+// 3) Single-segment center extraction with interpolated endpoints
+const seg1 = [[
+  { lat: 33.50, lon: -111.9000, ele: 100, time: null },
+  { lat: 33.50, lon: -111.8900, ele: 200, time: null },
+  { lat: 33.50, lon: -111.8800, ele: 300, time: null },
+]];
+const l1 = _nearestFlattenedLocationJs(seg1, 33.50, -111.8950);
+const l2 = _nearestFlattenedLocationJs(seg1, 33.50, -111.8850);
+const extracted1 = _extractCenterRangeJs(seg1, ["original"], l1, l2, 60);
+
+// 4) Disconnected segments with a ~300m gap inside the kept range -> gap preserved & disclosed!
+const gapSegs = [
+  [
+    { lat: 33.50, lon: -111.900, ele: 100, time: null },
+    { lat: 33.50, lon: -111.898, ele: 110, time: null },
+    { lat: 33.50, lon: -111.896, ele: 120, time: null },
+  ],
+  [
+    { lat: 33.50, lon: -111.892, ele: 130, time: null }, // ~370m east gap!
+    { lat: 33.50, lon: -111.890, ele: 140, time: null },
+    { lat: 33.50, lon: -111.888, ele: 150, time: null },
+  ],
+];
+const gA = _nearestFlattenedLocationJs(gapSegs, 33.50, -111.899);
+const gB = _nearestFlattenedLocationJs(gapSegs, 33.50, -111.889);
+const extractedGap = _extractCenterRangeJs(gapSegs, ["original", "original"], gA, gB, 60);
+
+// 5) Bulk segment range delete and keep-only
+const trims170 = segs170.map(() => ({ start: 0, end: 0 }));
+const delRange = _bulkSegmentRangeOpJs(segs170, orig170, trims170, 1, 22, "delete");
+const keepRange = _bulkSegmentRangeOpJs(segs170, orig170, trims170, 23, 85, "keep");
+const delAllGuard = _bulkSegmentRangeOpJs(segs170, orig170, trims170, 1, 170, "delete");
+
+console.log(JSON.stringify({
+  extracted170: {
+    segCount: extracted170.segments.length,
+    keptPoints: extracted170.keptPoints,
+    removedPoints: extracted170.removedPoints,
+    gapCount: extracted170.gapCount,
+    firstLon: extracted170.segments[0][0].lon,
+    lastLon: extracted170.segments[0][extracted170.segments[0].length - 1].lon,
+  },
+  trimmedStartPts: trimmedStart.keptPoints,
+  trimmedEndPts: trimmedEnd.keptPoints,
+  extracted1: {
+    pts: extracted1.segments[0],
+    keptKm: Number(extracted1.keptKm.toFixed(3)),
+  },
+  extractedGap: {
+    segCount: extractedGap.segments.length,
+    gapCount: extractedGap.gapCount,
+    maxGapM: extractedGap.maxGapM,
+  },
+  delRange: { kept: delRange.keptCount, removed: delRange.removedCount },
+  keepRange: { kept: keepRange.keptCount, removed: keepRange.removedCount },
+  delAllGuard,
+}));
+"""
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    # 170-segment contiguous extraction stitches cleanly into 1 coherent track without gaps
+    assert out["extracted170"]["segCount"] == 1
+    assert out["extracted170"]["gapCount"] == 0
+    assert out["extracted170"]["keptPoints"] > 700
+    assert out["extracted170"]["removedPoints"] > 1400
+    # Middle-segment trim start & trim end both work
+    assert 20 <= out["trimmedStartPts"] < 65
+    assert 35 <= out["trimmedEndPts"] < 65
+    # Single-segment interpolated endpoints
+    pts1 = out["extracted1"]["pts"]
+    assert len(pts1) == 3
+    assert abs(pts1[0]["lon"] - (-111.895)) < 1e-5
+    assert abs(pts1[0]["ele"] - 150.0) < 0.2
+    assert abs(pts1[2]["lon"] - (-111.885)) < 1e-5
+    assert abs(pts1[2]["ele"] - 250.0) < 0.2
+    # Disconnected gap > 60m preserved as 2 separate segments and disclosed
+    assert out["extractedGap"]["segCount"] == 2
+    assert out["extractedGap"]["gapCount"] == 1
+    assert out["extractedGap"]["maxGapM"] > 300
+    # Bulk segment range delete / keep-only
+    assert out["delRange"] == {"kept": 148, "removed": 22}
+    assert out["keepRange"] == {"kept": 63, "removed": 107}
+    assert out["delAllGuard"] is None
+    # HTML wiring present
+    for eid in (
+        "btn-ed-extract-center",
+        "ed-center-preview-bar",
+        "btn-ed-center-apply",
+        "ed-seg-range-from",
+        "ed-seg-range-to",
+        "btn-ed-seg-range-del",
+        "btn-ed-seg-range-keep",
+    ):
+        assert f'id="{eid}"' in HTML, eid
