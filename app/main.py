@@ -3675,10 +3675,12 @@ def api_get_trip_member_geometry(trip_id: int, trail_id: int) -> dict[str, Any]:
 
 
 @app.post("/api/trips/{trip_id}/connectors/preview-reversals")
-def api_preview_trip_reversals(trip_id: int) -> dict[str, Any]:
+def api_preview_trip_reversals(
+    trip_id: int, leg_index: int | None = None
+) -> dict[str, Any]:
     from app.trips import preview_trip_reversals
 
-    proposals = preview_trip_reversals(trip_id)
+    proposals = preview_trip_reversals(trip_id, leg_index=leg_index)
     if proposals is None:
         raise HTTPException(status_code=404, detail="Trip not found")
     return {"proposals": proposals}
@@ -3706,6 +3708,23 @@ def api_preview_trip_corridors(
     if corridors is None:
         raise HTTPException(status_code=404, detail="Trip not found")
     return {"corridors": corridors}
+
+
+@app.post("/api/trips/{trip_id}/connectors/leg/{leg_index}/generate")
+async def api_generate_trip_connector_leg(
+    trip_id: int, leg_index: int, req: TripConnectorGenerateRequest
+) -> dict[str, Any]:
+    from app.trips import generate_trip_connector_leg
+
+    try:
+        trip = await generate_trip_connector_leg(
+            trip_id, leg_index, rules_override=req.rules
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not trip:
+        raise HTTPException(status_code=404, detail="Trip not found")
+    return {"trip": _format_trip_response(trip), "leg_index": leg_index}
 
 
 @app.post("/api/trips/{trip_id}/connectors/generate")

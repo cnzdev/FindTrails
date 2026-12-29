@@ -345,15 +345,28 @@ def test_frontend_wiring_and_standalone_pyinstaller_safety() -> None:
     assert 'id="trip-cut-banner"' in html
     assert 'id="trip-reversal-banner"' in html
     assert 'id="trip-connector-panel"' in html
+    # Reversal & step-by-step wizard banners must sit directly inside the connector panel
+    # right beneath the Find Connecting Paths button so clicking it never looks silent.
+    assert 'id="trip-connect-wizard"' in html
+    assert html.index('id="trip-connector-panel"') < html.index('id="btn-trip-generate-connectors"') < html.index('id="trip-connect-wizard"') < html.index('id="trip-reversal-banner"') < html.index('id="trip-area-panel"')
     assert 'id="set-max-connector-mi"' in html
     assert "editor-legend-connector" in html and ".editor-legend-connector" in css
     assert ".trip-workspace-resizer" in css and ".trip-right-pane" in css
+    assert ".trip-inline-banner.banner-attention" in css
+    assert ".trip-connector-leg.leg-placeholder" in css
     assert 'id: "ed-lines-connector"' in js
     assert 'id: "trip-lines-selected"' in js
+    assert 'id: "trip-placeholders-layer"' in js
     assert 'data-trip-action="edit-trail"' in js
     assert "function startPlanFromMapSpot(" in js
     assert "function startTripTrailCut(" in js
     assert "function requestGenerateTripConnectors(" in js
+    assert "function startStepByStepConnect(" in js
+    assert "function _advanceConnectWizard(" in js
+    assert "function _routeWizardLeg(" in js
+    assert "function _tripPlaceholderLegHtml(" in js
+    assert "function _focusTripPlaceholder(" in js
+    assert "_renderTripConnectWizardBanner({ focus: true })" in js
     assert "function saveTripCombinedGpx(" in js
     assert "function _initTripWorkspaceResizer(" in js
     assert "function _buildCutGeometry(" in js
@@ -635,4 +648,104 @@ def test_connector_reverse_promote_to_custom_gpx_and_delete(
     del_resp = client.delete(f"/api/trips/{trip_id}/connectors/2", headers=AUTH)
     assert del_resp.status_code == 200
     assert del_resp.json()["trip"]["connectors"] == []
+
+
+def test_step_by_step_single_leg_generation_and_scoped_reversals(
+    planner_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Single-leg connector generation solves one leg at a time without disturbing
+    already-chosen earlier legs, and leg-scoped reversals preserve earlier connected legs."""
+    _tmp, settings = planner_env
+    t1 = organizer.ingest_gpx_bytes(
+        _make_gpx("Leg1 Start", [(33.500, -112.000, 1000.0), (33.500, -111.990, 1010.0)]),
+        "Leg1 Start.gpx", "file", None, None, "Leg1 Start", False, settings,
+    ).trail
+    t2 = organizer.ingest_gpx_bytes(
+        _make_gpx("Leg2 Mid", [(33.500, -111.970, 1050.0), (33.500, -111.960, 1060.0)]),
+        "Leg2 Mid.gpx", "file", None, None, "Leg2 Mid", False, settings,
+    ).trail
+    # t3 faces backwards relative to t2's end (-111.960): t3 starts at -111.930 and ends right at -111.960!
+    t3 = organizer.ingest_gpx_bytes(
+        _make_gpx("Leg3 Backwards", [(33.500, -111.930, 1120.0), (33.500, -111.960, 1060.0)]),
+        "Leg3 Backwards.gpx", "file", None, None, "Leg3 Backwards", False, settings,
+    ).trail
+    assert t1 and t2 and t3
+
+    client = TestClient(app, base_url="http://127.0.0.1")
+    trip_id = client.post("/api/trips", headers=AUTH, json={"name": "Step By Step"}).json()["trip"]["id"]
+    client.post(f"/api/trips/{trip_id}/trails", headers=AUTH, json={"trail_ids": [t1["id"], t2["id"], t3["id"]]})
+
+    async def _fake_variants(start, end, rules):
+        return [
+            ConnectorResult(
+                status="ok",
+                profile="most_mapped",
+                coordinates=[[start[1], start[0], 1010.0], [end[1], end[0], 1050.0]],
+                distance_km=1.6,
+                elevation_gain_m=40.0,
+                elevation_loss_m=0.0,
+                max_grade_pct=5.0,
+                on_network_pct=95.0,
+                summary="Most mapped route",
+            ),
+            ConnectorResult(
+                status="ok",
+                profile="balanced",
+                coordinates=[[start[1], start[0], 1010.0], [end[1], end[0], 1050.0]],
+                distance_km=1.4,
+                elevation_gain_m=30.0,
+                elevation_loss_m=0.0,
+                max_grade_pct=4.0,
+                on_network_pct=80.0,
+                summary="Balanced route",
+            ),
+        ]
+
+    monkeypatch.setattr("app.trips.compute_connector_variants", _fake_variants)
+
+    # Out-of-range leg returns 400
+    bad = client.post(f"/api/trips/{trip_id}/connectors/leg/5/generate", headers=AUTH, json={})
+    assert bad.status_code == 400
+
+    # Step 1: Route ONLY leg 0 (t1 -> t2); leg 1 stays unconnected
+    leg0 = client.post(f"/api/trips/{trip_id}/connectors/leg/0/generate", headers=AUTH, json={})
+    assert leg0.status_code == 200
+    conns = leg0.json()["trip"]["connectors"]
+    assert [c["leg_index"] for c in conns] == [0]
+    assert conns[0]["selected_profile"] == "most_mapped"
+
+    # User chooses "balanced" for leg 0
+    sel0 = client.post(
+        f"/api/trips/{trip_id}/connectors/0/select",
+        headers=AUTH,
+        json={"profile": "balanced"},
+    )
+    assert sel0.status_code == 200
+    assert sel0.json()["trip"]["connectors"][0]["selected_profile"] == "balanced"
+
+    # Step 2: Check leg-scoped reversals for leg 1 (t2 -> t3): should propose reversing t3, NOT t2
+    prev1 = client.post(f"/api/trips/{trip_id}/connectors/preview-reversals?leg_index=1", headers=AUTH)
+    assert prev1.status_code == 200
+    props = prev1.json()["proposals"]
+    assert [p["trail_id"] for p in props] == [t3["id"]]
+    assert props[0]["proposed_reversed"] is True
+
+    # Applying reversal on t3 MUST preserve already-chosen leg 0 connector!
+    applied = client.post(
+        f"/api/trips/{trip_id}/connectors/apply-reversals",
+        headers=AUTH,
+        json={"reversals": {str(t3["id"]): True}},
+    )
+    assert applied.status_code == 200
+    conns_after_rev = applied.json()["trip"]["connectors"]
+    assert [c["leg_index"] for c in conns_after_rev] == [0]
+    assert conns_after_rev[0]["selected_profile"] == "balanced"
+
+    # Now route leg 1 (t2 -> reversed t3): leg 0 choice remains untouched
+    leg1 = client.post(f"/api/trips/{trip_id}/connectors/leg/1/generate", headers=AUTH, json={})
+    assert leg1.status_code == 200
+    final_conns = leg1.json()["trip"]["connectors"]
+    assert [c["leg_index"] for c in final_conns] == [0, 1]
+    assert final_conns[0]["selected_profile"] == "balanced"
+
 

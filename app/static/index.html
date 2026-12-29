@@ -266,9 +266,6 @@
 
             <!-- INLINE INTERACTIVE LOOP / TRAIL CUT TOOLBAR -->
             <div id="trip-cut-banner" class="trip-inline-banner trip-cut-banner hidden" role="region" aria-label="Split and discard trail section"></div>
-
-            <!-- INLINE USER-CONFIRMED REVERSAL PROMPT -->
-            <div id="trip-reversal-banner" class="trip-inline-banner trip-reversal-banner hidden" role="region" aria-label="Confirm suggested trail reversals"></div>
           </div>
 
           <div class="trip-workspace-split" id="trip-workspace-split">
@@ -295,6 +292,7 @@
                 <label class="checkbox-inline" style="pointer-events:auto;" title="Outline the real corridor the connector search runs in (yellow while searching, faint after)">
                   <input type="checkbox" id="trip-show-corridors" checked /> <i class="legend-dot" style="background:#facc15;"></i> Search corridor
                 </label>
+                <span title="Straight-line placeholder between unconnected trail endpoints"><i class="legend-dot" style="background:#cbd5e1;"></i> Unconnected gap</span>
                 <span><i class="legend-dot" style="background:#22c55e;"></i> Area Candidates</span>
                 <span class="muted" title="Right-click anywhere on the map for Street View, directions, coordinates, and planning">Right-click: Street View &amp; more</span>
               </div>
@@ -328,6 +326,12 @@
                     <button class="btn btn-sm btn-ghost hidden" id="btn-trip-clear-connectors" type="button">Clear Connectors</button>
                   </div>
                 </div>
+
+                <!-- INLINE STEP-BY-STEP CONNECTION GUIDE (right beneath Find Connecting Paths) -->
+                <div id="trip-connect-wizard" class="trip-inline-banner trip-wizard-banner hidden" role="region" aria-label="Step-by-step trail connection guide"></div>
+
+                <!-- INLINE USER-CONFIRMED REVERSAL PROMPT (right beneath Find Connecting Paths) -->
+                <div id="trip-reversal-banner" class="trip-inline-banner trip-reversal-banner hidden" role="region" aria-label="Confirm suggested trail reversals"></div>
 
                 <div class="trip-rules-grid">
                   <label class="field">
@@ -387,7 +391,7 @@
                     <div class="muted small" id="trip-area-subtitle">Trails discovered in region</div>
                   </div>
                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
-                    <button class="btn btn-sm" id="btn-trip-area-scan" type="button" title="Scan live public trail sources (OSM, USFS, NPS) plus your library for the current map view">↻ Scan View</button>
+                    <button class="btn btn-sm" id="btn-trip-area-scan" type="button" title="Scan live public trail sources (OSM, USFS, NPS) plus your library for the current map view">↻ Scan area for trails</button>
                     <label class="checkbox-inline small" title="Preview unselected area trails on the trip map">
                       <input type="checkbox" id="trip-area-show-ghosts" checked /> Map preview
                     </label>
