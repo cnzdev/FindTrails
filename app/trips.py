@@ -1628,6 +1628,14 @@ def promote_trip_connector_to_trail(
 
     xml_bytes = gpx.to_xml().encode("utf-8")
     settings = load_settings()
+    rule_act = (trip.get("connector_rules") or {}).get("activity") or "hiking"
+    act_label = {
+        "hiking": "Hiking",
+        "bike": "Mountain Biking",
+        "horse": "Horseback",
+        "ohv": "4WD / OHV",
+        "ski": "Skiing",
+    }.get(rule_act, "Hiking")
     ingest = ingest_gpx_bytes(
         data=xml_bytes,
         original_filename=f"{clean_name}.gpx",
@@ -1637,6 +1645,7 @@ def promote_trip_connector_to_trail(
         override_name=clean_name,
         allow_spatial_duplicate=True,
         settings=settings,
+        activities=[act_label],
     )
     if not ingest.trail or not ingest.trail.get("id"):
         raise ValueError(ingest.message or "Could not save connector GPX to library")

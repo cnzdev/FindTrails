@@ -1688,6 +1688,8 @@ const STEERING_WHEEL_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill
 
 const DOWNLOAD_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;
 
+const TRASH_ICON_SVG = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`;
+
 function drivingDirectionsUrl(lat, lon) {
   return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${lat},${lon}`)}`;
 }
@@ -1734,25 +1736,26 @@ function showTrailPopup(featureProps, lngLat) {
   const customPill = isCustom
     ? ` <span class="mini-tag custom-badge" title="${escapeHtml(_customTrailTitle(props))}">✦ Custom</span>`
     : "";
+  const popupDiffHtml = difficultyBadgeHtml(props.difficulty) || estimatedDifficultyBadgeHtml(props);
   const html = `
-    <div class="popup-title">${escapeHtml(props.name)}${customPill}</div>
+    <div class="popup-title">${escapeHtml(props.name)} ${activityIconsHtml(props.activities, props.name)}${customPill}</div>
     <div class="popup-loc">${escapeHtml(props.country)} / ${escapeHtml(props.state)} • <b>${escapeHtml(rt)}</b></div>
     <div class="popup-stats">
       Distance: <b>${fmtDistWithType(props.distance_km, rt)}</b><br/>
       Elev Gain: <b>${props.elevation_gain_m > 0 ? "↗ " + fmtElev(props.elevation_gain_m) : "—"}</b><br/>
-      ${props.difficulty ? `Difficulty: ${difficultyBadgeHtml(props.difficulty)}<br/>` : ""}
+      ${popupDiffHtml ? `Difficulty: ${popupDiffHtml}<br/>` : ""}
       Source: ${escapeHtml(props.source)}${props.gpx_date ? ` • 📅 ${escapeHtml(props.gpx_date)}` : ""}
     </div>
     <div class="popup-actions">
       <button class="btn btn-sm btn-primary" data-action="zoom-trail" data-id="${Number(props.id)}">Zoom Route</button>
       <a class="btn btn-sm" href="/api/trails/${Number(props.id)}/download?fmt=${encodeURIComponent(fmt)}" style="text-decoration:none;">↓ ${fmt.toUpperCase()}</a>
       <button class="btn btn-sm" data-action="open-send" data-id="${Number(props.id)}">Send to Device</button>
-      <button class="btn btn-sm" type="button" data-action="open-share" data-id="${Number(props.id)}" aria-haspopup="menu" aria-expanded="false" title="Share, copy, reveal, or download this trail file">Share…</button>
-      <button class="btn btn-sm" data-action="open-editor" data-id="${Number(props.id)}">✏ Edit GPX</button>
+      <button class="btn btn-sm" type="button" data-action="open-share" data-id="${Number(props.id)}" aria-haspopup="menu" aria-expanded="false" title="Share this trail">Share</button>
+      <button class="btn btn-sm" data-action="open-editor" data-id="${Number(props.id)}">Edit GPX</button>
       <a class="btn btn-sm" href="${drivingDirectionsUrl(dirLat, dirLon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
       ${globeButtonHtml(props.name, props.state, props.activities)}
       <button class="btn btn-sm" data-action="reveal" data-id="${Number(props.id)}">Folder</button>
-      <button class="btn btn-sm btn-danger" data-action="delete-trail" data-id="${Number(props.id)}">Delete</button>
+      <button class="btn btn-sm btn-danger btn-icon-trash" data-action="delete-trail" data-id="${Number(props.id)}" aria-label="Delete trail" title="Delete trail from library">${TRASH_ICON_SVG}</button>
     </div>
   `;
   new maplibregl.Popup({ maxWidth: "360px" }).setLngLat(lngLat).setHTML(html).addTo(state.map);
@@ -2789,9 +2792,14 @@ function _renderLibraryTrailItemHtml(t, sortMode) {
   const btnCls = isDevice ? "btn-purple" : "btn-primary";
   const fmt = preferredExportFmt();
   const tripNames = (typeof tripsState !== "undefined" && tripsState.memberships?.[String(t.id)]) || [];
+  const typeIcons = activityIconsHtml(t.activities, `${t.name || ""} ${t.notes || ""}`);
+  const diffHtml = difficultyBadgeHtml(t.difficulty) || estimatedDifficultyBadgeHtml(t);
   return `
   <div class="trail-item ${isDevice ? "device-trail" : ""} ${isCustom ? "custom-trail" : ""} ${state.selectedTrailId === t.id ? "selected" : ""}" data-id="${t.id}" tabindex="0" role="button" aria-label="${escapeHtml(t.name)} — show on map" aria-pressed="${state.selectedTrailId === t.id}">
-    <div class="trail-item-title">${escapeHtml(t.name)}</div>
+    <div class="trail-item-title">
+      <span class="trail-item-title-text">${escapeHtml(t.name)}</span>
+      ${typeIcons}
+    </div>
     <div class="trail-item-meta">
       <span>${escapeHtml(t.country)} / ${escapeHtml(t.state)}</span>
       ${renderStarsHtml(t.id, t.user_rating)}
@@ -2800,8 +2808,8 @@ function _renderLibraryTrailItemHtml(t, sortMode) {
       ${isCustom ? `<span class="mini-tag custom-badge" title="${escapeHtml(_customTrailTitle(t))}">✦ Custom</span>` : ""}
       ${isDevice ? `<span class="mini-tag device">⌚ Device</span>` : ""}
       <span class="mini-tag ${rtCls}">${escapeHtml(rt)}</span>
-      ${difficultyBadgeHtml(t.difficulty)}
-      ${tripNames.length ? `<span class="mini-tag trip-badge" title="In trip: ${escapeHtml(tripNames.join(", "))}">🧳 ${escapeHtml(tripNames.join(", "))}</span>` : ""}
+      ${diffHtml}
+      ${tripNames.length ? `<span class="mini-tag trip-badge" title="Used in trip: ${escapeHtml(tripNames.join(", "))}">🧳 Used in: ${escapeHtml(tripNames.join(", "))}</span>` : ""}
       <span>${distLabel}</span>
       <span class="muted">${elevLabel}</span>
       ${showAddedDate ? `<span class="muted" title="Added to library: ${escapeHtml(t.created_at)}">📥 ${escapeHtml(_fmtAddedDateShort(t.created_at))}</span>` : ""}
@@ -2810,11 +2818,11 @@ function _renderLibraryTrailItemHtml(t, sortMode) {
     <div class="trail-item-actions">
       <a class="btn btn-sm ${isDevice ? "btn-purple" : ""}" href="/api/trails/${Number(t.id)}/download?fmt=${encodeURIComponent(fmt)}" style="text-decoration:none;" data-action="stop">↓ ${fmt.toUpperCase()}</a>
       <button class="btn btn-sm ${btnCls}" type="button" data-action="open-send" data-id="${Number(t.id)}">Send</button>
-      <button class="btn btn-sm" type="button" data-action="open-share" data-id="${Number(t.id)}" aria-haspopup="menu" aria-expanded="false" title="Share, copy, reveal, or download this trail file">Share…</button>
-      <button class="btn btn-sm ${isDevice ? "btn-purple" : ""}" type="button" title="Edit GPX copy (2D/3D Topo & Satellite)" data-action="open-editor" data-id="${Number(t.id)}">✏ Edit</button>
+      <button class="btn btn-sm" type="button" data-action="open-share" data-id="${Number(t.id)}" aria-haspopup="menu" aria-expanded="false" title="Share this trail">Share</button>
+      <button class="btn btn-sm ${isDevice ? "btn-purple" : ""}" type="button" title="Edit GPX copy (2D/3D Topo & Satellite)" data-action="open-editor" data-id="${Number(t.id)}">Edit</button>
       <a class="btn btn-sm btn-ghost" href="${drivingDirectionsUrl(t.start_lat, t.start_lon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;" data-action="stop">${STEERING_WHEEL_SVG}</a>
       ${globeButtonHtml(t.name, t.state, t.activities)}
-      <button class="btn btn-sm btn-ghost btn-danger-ghost" type="button" title="Delete trail from library" data-action="open-delete" data-id="${Number(t.id)}">🗑 Delete</button>
+      <button class="btn btn-sm btn-ghost btn-danger-ghost btn-icon-trash" type="button" title="Delete trail from library" aria-label="Delete ${escapeHtml(t.name)}" data-action="open-delete" data-id="${Number(t.id)}">${TRASH_ICON_SVG}</button>
     </div>
   </div>
 `;
@@ -3427,7 +3435,7 @@ function _renderMainElevationContent(trail, prof) {
   document.getElementById("elev-trail-name").innerHTML = _elevTitleHtml(
     trail.name,
     _routeTypeLabel(_segmentsFromProfile(prof)) || _normalizeRouteType(trail.route_type),
-    difficultyBadgeHtml(trail.difficulty));
+    difficultyBadgeHtml(trail.difficulty) || estimatedDifficultyBadgeHtml(trail));
   const parts = [];
   if (prof.est_hike_min) {
     const recHtml =
@@ -3467,7 +3475,9 @@ function _renderMainElevationContent(trail, prof) {
 async function openMainElevationDrawer(trail) {
   const drawer = document.getElementById("elev-drawer");
   document.getElementById("elev-trail-name").innerHTML = _elevTitleHtml(
-    trail.name, _normalizeRouteType(trail.route_type), difficultyBadgeHtml(trail.difficulty));
+    trail.name,
+    _normalizeRouteType(trail.route_type),
+    difficultyBadgeHtml(trail.difficulty) || estimatedDifficultyBadgeHtml(trail));
   setGlobeLink(document.getElementById("elev-globe"), trail.name, trail.state, trail.activities);
   const cachedProf = _peekTrailProfile(trail.id);
   if (!cachedProf) {
@@ -5459,6 +5469,72 @@ function difficultyBadgeHtml(diff) {
   return `<span style="display:inline-block;padding:0 5px;margin-left:4px;border-radius:4px;font-size:11.5px;font-weight:600;background:${bg};color:${fg};border:1px solid ${bd};vertical-align:middle;">${sym}${escapeHtml(raw)}</span>`;
 }
 
+function estimateTrailDifficulty(t) {
+  if (!t || String(t.difficulty || "").trim()) return null;
+  const km = Number(t.distance_km || 0);
+  if (!(km > 0.05)) return null;
+  if (t.elevation_gain_m == null && t.elevation_loss_m == null) return null;
+  const gainM = Math.max(0, Number(t.elevation_gain_m || 0));
+  const lossM = Math.max(0, Number(t.elevation_loss_m || 0));
+  const rt = String(t.route_type || "One-Way").trim().toLowerCase();
+  if (gainM <= 0 && lossM <= 0) {
+    if (km >= 18) return { tier: "black", label: "Est. Hard" };
+    if (km >= 7) return { tier: "blue", label: "Est. Moderate" };
+    return { tier: "green", label: "Est. Easy" };
+  }
+  const climbM = Math.max(gainM, lossM * 0.85);
+  const ascentKm = rt === "one-way" ? Math.max(0.35, km) : Math.max(0.35, km * 0.52);
+  const gradePct = (climbM / (ascentKm * 1000)) * 100;
+  const effortScore = km + climbM / 75;
+  if (
+    climbM >= 800 ||
+    effortScore >= 24 ||
+    (gradePct >= 18 && climbM >= 450) ||
+    (gradePct >= 14 && climbM >= 650)
+  ) {
+    return { tier: "double", label: "Est. Very Hard" };
+  }
+  if (
+    climbM >= 420 ||
+    effortScore >= 14 ||
+    (gradePct >= 13 && climbM >= 220) ||
+    (gradePct >= 20 && climbM >= 160)
+  ) {
+    return { tier: "black", label: "Est. Hard" };
+  }
+  if (climbM >= 150 || effortScore >= 6.5 || gradePct >= 6.5) {
+    return { tier: "blue", label: "Est. Moderate" };
+  }
+  return { tier: "green", label: "Est. Easy" };
+}
+
+function estimatedDifficultyBadgeHtml(t) {
+  const est = estimateTrailDifficulty(t);
+  if (!est) return "";
+  let sym = "● ";
+  let bg = "rgba(34,197,94,0.13)";
+  let fg = "#4ade80";
+  let bd = "rgba(34,197,94,0.45)";
+  if (est.tier === "double") {
+    sym = "◆◆ ";
+    bg = "rgba(15,23,42,0.88)";
+    fg = "#f8fafc";
+    bd = "#94a3b8";
+  } else if (est.tier === "black") {
+    sym = "◆ ";
+    bg = "rgba(15,23,42,0.82)";
+    fg = "#e2e8f0";
+    bd = "#64748b";
+  } else if (est.tier === "blue") {
+    sym = "■ ";
+    bg = "rgba(59,130,246,0.15)";
+    fg = "#60a5fa";
+    bd = "rgba(59,130,246,0.48)";
+  }
+  const tip = "Estimated from trail distance & elevation gain (source GPX had no official difficulty tag)";
+  return `<span title="${tip}" style="display:inline-block;padding:0 5px;margin-left:4px;border-radius:4px;font-size:11.5px;font-weight:600;background:${bg};color:${fg};border:1px dashed ${bd};vertical-align:middle;">${sym}${escapeHtml(est.label)}</span>`;
+}
+
 const _exploreSidebarCollapsed = { trips: false, library: false, other: false };
 
 function _resolveExploreLibraryTrail(p) {
@@ -5512,16 +5588,21 @@ function _exploreTrailRowHtml(f, tripNames = [], { allowDelete = false } = {}) {
   const safeKey = escapeHtml(p.cache_key);
   const tag = p.already_downloaded ? " • ★" : "";
   const typeIcons = activityIconsHtml(p.activities, p.name);
+  const libTrail = allowDelete ? _resolveExploreLibraryTrail(p) : _resolveExploreLibraryTrail(p);
+  const isSavedPlan = String(libTrail?.source || "").toLowerCase() === "planned_trip";
   const tripBadges = tripNames.length
-    ? `<div class="explore-row-trips">${tripNames.map((tn) => `<span class="mini-tag trip-badge" title="In trip: ${escapeHtml(tn)}">🗺 ${escapeHtml(tn)}</span>`).join("")}</div>`
+    ? `<div class="explore-row-trips">${tripNames.map((tn) => (
+      isSavedPlan
+        ? `<span class="mini-tag trip-badge" title="Saved combined GPX plan from My Trips">🗺 Trip Plan</span>`
+        : `<span class="mini-tag trip-badge" title="Used in trip: ${escapeHtml(tn)}">🗺 Used in: ${escapeHtml(tn)}</span>`
+    )).join("")}</div>`
     : "";
-  const libTrail = allowDelete ? _resolveExploreLibraryTrail(p) : null;
   const libIdAttr = libTrail?.id != null ? Number(libTrail.id) : 0;
   const deleteTitle = tripNames.length
     ? `Delete "${p.name || "trail"}" from My Trails (also removes from trip: ${tripNames.join(", ")})`
     : `Delete "${p.name || "trail"}" from My Trails`;
   const deleteBtnHtml = allowDelete
-    ? `<button class="btn btn-sm btn-ghost btn-danger-ghost explore-row-del-btn" type="button" title="${escapeHtml(deleteTitle)}" aria-label="Delete ${escapeHtml(p.name || "trail")}" data-action="delete-explore-trail" data-id="${libIdAttr}" data-key="${safeKey}">🗑</button>`
+    ? `<button class="btn btn-sm btn-ghost btn-danger-ghost explore-row-del-btn btn-icon-trash" type="button" title="${escapeHtml(deleteTitle)}" aria-label="Delete ${escapeHtml(p.name || "trail")}" data-action="delete-explore-trail" data-id="${libIdAttr}" data-key="${safeKey}">${TRASH_ICON_SVG}</button>`
     : "";
   return `
     <div class="explore-trail-row ${isFoc ? "focused" : ""}" data-explore-key="${safeKey}" style="border-left-color:${col};" data-action="focus-explore" data-key="${safeKey}" tabindex="0" role="button" aria-label="${escapeHtml(p.name)} — focus on map" aria-pressed="${isFoc}">
@@ -5533,7 +5614,7 @@ function _exploreTrailRowHtml(f, tripNames = [], { allowDelete = false } = {}) {
       </div>
       ${tripBadges}
       <div class="explore-row-bottom">
-        <span>${fmtDist(p.distance_km)} • ${escapeHtml(p.route_type || "")}${tag}${difficultyBadgeHtml(p.difficulty)}</span>
+        <span>${fmtDist(p.distance_km)} • ${escapeHtml(p.route_type || "")}${tag}${difficultyBadgeHtml(p.difficulty) || estimatedDifficultyBadgeHtml(p)}</span>
         <span class="explore-row-btns" data-action="stop">
           ${globeButtonHtml(p.name, p.state, p.activities)}
           <button class="btn btn-sm btn-ghost" type="button" title="Preview elevation" data-action="preview-explore" data-key="${safeKey}">🗺</button>
@@ -5633,9 +5714,13 @@ if (_exploreTrailListEl) {
 const exploreProfileCache = new Map();
 let exploreElevAbortCtrl = null;
 let exploreElevActiveKey = null;
+let activeExploreProfile = null;
+let activeExploreChartCtrl = null;
 
 function closeExploreElevationDrawer() {
   exploreElevActiveKey = null;
+  activeExploreProfile = null;
+  activeExploreChartCtrl = null;
   if (exploreElevAbortCtrl) {
     try { exploreElevAbortCtrl.abort(); } catch {}
     exploreElevAbortCtrl = null;
@@ -5703,7 +5788,8 @@ async function openExploreElevationDrawer(feature) {
   const cached = exploreProfileCache.get(key);
   if (cached) {
     _renderExploreElevationStats(cached, cached.elevation_gain_m);
-    renderElevationChart(chartEl, cached, (pt) => {
+    activeExploreProfile = cached;
+    activeExploreChartCtrl = renderElevationChart(chartEl, cached, (pt) => {
       setMapHoverDot(exploreMap, exploreMapLoaded, "explore-elev-hover-dot", pt);
     });
     return;
@@ -5740,7 +5826,8 @@ async function openExploreElevationDrawer(feature) {
       exploreProfileCache.delete(oldest);
     }
     _renderExploreElevationStats(data, data.elevation_gain_m);
-    renderElevationChart(chartEl, data, (pt) => {
+    activeExploreProfile = data;
+    activeExploreChartCtrl = renderElevationChart(chartEl, data, (pt) => {
       setMapHoverDot(exploreMap, exploreMapLoaded, "explore-elev-hover-dot", pt);
     });
   } catch (err) {
@@ -7486,23 +7573,6 @@ function shareMenuModel(opts) {
   const count = Math.max(1, Number(opts.fileCount) || 1);
   const plural = count === 1 ? "file" : `${count} files`;
   const items = [];
-  if (opts.canShareFiles) {
-    items.push({ id: "share", label: "Share…", hint: "System share sheet", enabled: true });
-  }
-  items.push({
-    id: "copy",
-    label: `Copy ${plural}`,
-    hint: opts.clipboardFiles
-      ? (opts.pasteHint || "Paste into Messages or Mail to attach")
-      : "Not supported on this operating system — use Download",
-    enabled: !!opts.clipboardFiles,
-  });
-  items.push({
-    id: "reveal",
-    label: opts.revealLabel || "Reveal in Finder",
-    hint: count === 1 ? "Show the staged export file" : "Open the staged export folder",
-    enabled: true,
-  });
   const liveLink = opts.activeLink || null;
   items.push({
     id: "link",
@@ -7512,12 +7582,37 @@ function shareMenuModel(opts) {
       : "Upload to a free host, get a link + QR code",
     enabled: true,
   });
+  if (opts.canViewExplore) {
+    items.push({
+      id: "explore",
+      label: "View in Explore tab",
+      hint: "Open this location on the Explore map",
+      enabled: true,
+    });
+  } else {
+    items.push({
+      id: "reveal",
+      label: opts.revealLabel || "Reveal in Finder",
+      hint: count === 1 ? "Show the staged export file" : "Open the staged export folder",
+      enabled: true,
+    });
+  }
   items.push({
-    id: "download",
-    label: opts.downloadLabel || "Download",
-    hint: "Save to your Downloads folder",
-    enabled: true,
+    id: "copy",
+    label: `Copy ${plural}`,
+    hint: opts.clipboardFiles
+      ? "Copy file to clipboard so you can Ctrl+V (Cmd+V) paste into email or chat"
+      : "Not supported on this operating system — use the Download button",
+    enabled: !!opts.clipboardFiles,
   });
+  if (opts.canShareFiles) {
+    items.push({
+      id: "share",
+      label: "OS Share…",
+      hint: "Open macOS / Windows system share dialog (AirDrop, Messages, etc.)",
+      enabled: true,
+    });
+  }
   return items;
 }
 
@@ -7627,6 +7722,7 @@ function _renderShareMenu() {
     fileCount,
     downloadLabel: d.downloadLabel,
     activeLink,
+    canViewExplore: typeof d.viewInExplore === "function",
   });
   const hadFocus = el.contains(document.activeElement);
   const sub = stagedFiles
@@ -7730,6 +7826,11 @@ async function _runShareAction(action) {
   if (action === "download") {
     closeShareMenu(true);
     d.download();
+    return;
+  }
+  if (action === "explore") {
+    closeShareMenu(false);
+    if (typeof d.viewInExplore === "function") d.viewInExplore();
     return;
   }
   if (action === "share") {
@@ -8114,6 +8215,12 @@ function _trailShareDescriptor(trail) {
       body: JSON.stringify({ kind: "trail", trail_id: Number(trail.id), fmt }),
     }),
     download: () => triggerDownload(Number(trail.id), fmt),
+    viewInExplore: () => {
+      const t = _libraryTrailById(trail.id) || trail;
+      const lat = t.start_lat ?? (t.min_lat != null && t.max_lat != null ? (t.min_lat + t.max_lat) / 2 : null);
+      const lon = t.start_lon ?? (t.min_lon != null && t.max_lon != null ? (t.min_lon + t.max_lon) / 2 : null);
+      window.jumpToExploreAt(lat, lon, 13.4);
+    },
   };
 }
 
@@ -8134,6 +8241,45 @@ function _tripShareDescriptor(trip) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ kind: "trip", trip_id: Number(trip.id), combined: true }),
     }),
+    viewInExplore: async () => {
+      let bbox = trip.area_bbox || null;
+      if (!bbox && Array.isArray(trip.trails) && trip.trails.length) {
+        const lats = trip.trails.flatMap((m) => [m.min_lat, m.max_lat, m.start_lat]).filter((v) => v != null);
+        const lons = trip.trails.flatMap((m) => [m.min_lon, m.max_lon, m.start_lon]).filter((v) => v != null);
+        if (lats.length && lons.length) {
+          window.jumpToExploreAt(
+            (Math.min(...lats) + Math.max(...lats)) / 2,
+            (Math.min(...lons) + Math.max(...lons)) / 2,
+            12.8
+          );
+          return;
+        }
+      }
+      if (!bbox) {
+        try {
+          const detail = await api(`/api/trips/${Number(trip.id)}`);
+          const dt = detail?.trip;
+          bbox = dt?.area_bbox || null;
+          if (!bbox && Array.isArray(dt?.trails) && dt.trails.length) {
+            const lats = dt.trails.flatMap((m) => [m.min_lat, m.max_lat, m.start_lat]).filter((v) => v != null);
+            const lons = dt.trails.flatMap((m) => [m.min_lon, m.max_lon, m.start_lon]).filter((v) => v != null);
+            if (lats.length && lons.length) {
+              window.jumpToExploreAt(
+                (Math.min(...lats) + Math.max(...lats)) / 2,
+                (Math.min(...lons) + Math.max(...lons)) / 2,
+                12.8
+              );
+              return;
+            }
+          }
+        } catch {}
+      }
+      if (bbox && bbox.south != null && bbox.north != null && bbox.west != null && bbox.east != null) {
+        window.jumpToExploreAt((bbox.south + bbox.north) / 2, (bbox.west + bbox.east) / 2, 12.8);
+      } else {
+        toast("No coordinates found for this trip yet.", "warn");
+      }
+    },
     download: async () => {
       try {
         await authReady;
@@ -12976,11 +13122,11 @@ function renderAttentionModal() {
             }
             ${
               canShowOnMap
-                ? `<button class="btn btn-sm" type="button" data-action="attention-edit" data-id="${Number(item.trail_id)}">✏ Edit GPX</button>`
+                ? `<button class="btn btn-sm" type="button" data-action="attention-edit" data-id="${Number(item.trail_id)}">Edit GPX</button>`
                 : ""
             }
             <button class="btn btn-sm btn-ghost" type="button" data-action="attention-dismiss" data-id="${Number(item.trail_id)}" title="Ignore this warning">Dismiss</button>
-            <button class="btn btn-sm btn-ghost btn-danger-ghost" type="button" data-action="attention-delete" data-id="${Number(item.trail_id)}">🗑 Delete</button>
+            <button class="btn btn-sm btn-ghost btn-danger-ghost btn-icon-trash" type="button" title="Delete trail" aria-label="Delete trail" data-action="attention-delete" data-id="${Number(item.trail_id)}">${TRASH_ICON_SVG}</button>
           </div>
         </div>
       `;
@@ -15199,7 +15345,7 @@ function renderTripsList() {
           data-trip-action="share-trip" data-id="${tid}"
           aria-haspopup="menu" aria-expanded="false"
           ${hasTrails ? "" : "disabled"}
-          title="${escapeHtml(shareTitle)}">Share…</button>
+          title="${escapeHtml(shareTitle)}">Share</button>
       </div>
       <div class="muted small">📅 ${escapeHtml(_tripDateLabel(trip))}${trip.area_label ? ` • 📍 ${escapeHtml(trip.area_label)}` : ""}</div>
       <div class="trip-card-stats">
@@ -15498,7 +15644,7 @@ function _tripConnectorLegHtml(trip, conn, legIdx, legLabel = "") {
     : "";
   const okActions = conn.status === "ok"
     ? `<button class="btn btn-sm btn-primary" type="button" data-trip-action="promote-connector" data-leg="${Number(legIdx)}" title="Save this connector as a custom GPX in My Trails and insert it into the plan">＋ Add GPX</button>
-       <button class="btn btn-sm btn-ghost" type="button" data-trip-action="edit-connector" data-leg="${Number(legIdx)}" title="Save as a custom GPX in the plan and open in the 2D/3D GPX Editor">✏ Edit</button>
+       <button class="btn btn-sm btn-ghost" type="button" data-trip-action="edit-connector" data-leg="${Number(legIdx)}" title="Save as a custom GPX in the plan and open in the 2D/3D GPX Editor">Edit</button>
        <button class="btn btn-sm btn-ghost" type="button" data-trip-action="reverse-connector" data-leg="${Number(legIdx)}" title="Reverse this connector's direction">⇄</button>`
     : "";
   const variants = _sortConnectorVariants(Array.isArray(conn.variants) ? conn.variants : []);
@@ -15578,7 +15724,7 @@ function _tripTrailRowHtml(trip, m, color, seqLabel = "#1") {
         <span class="muted small" style="font-weight:700;margin-right:4px;${_isConnectorTrail(m) ? "color:#d8b4fe;" : ""}">${escapeHtml(seqLabel)}</span>
         <button type="button" class="trip-trail-name" data-trip-action="focus-trail" data-id="${Number(m.id)}"
                 title="Show on map">${escapeHtml(m.name)}</button>
-        ${connBadge}${difficultyBadgeHtml(m.difficulty)}${revBadge}${cutBadge}
+        ${connBadge}${difficultyBadgeHtml(m.difficulty) || estimatedDifficultyBadgeHtml(m)}${revBadge}${cutBadge}
         <div class="muted small">${escapeHtml(loc)}${loc ? " • " : ""}${fmtDist(m.distance_km)}${m.is_trimmed && m.full_distance_km ? ` (of ${fmtDist(m.full_distance_km)})` : ""} • ↗ ${fmtElev(m.elevation_gain_m)}${(m.is_trimmed || m.reversed) && Number(m.elevation_loss_m || 0) > 0 ? ` • ↘ ${fmtElev(m.elevation_loss_m)}` : ""}${m.est_minutes ? ` • <span title="${escapeHtml(_estBasisTitle({ est_flat_mph: m.est_flat_mph, est_climb_ft_per_hr: m.est_climb_ft_per_hr, est_basis: m.est_basis }))}">⏱ ${escapeHtml(fmtDuration(m.est_minutes, m.est_activity))}</span>` : ""} • ${escapeHtml(m.route_type || "")}</div>
         <input type="text" class="trip-member-note" data-trip-member-note="${Number(m.id)}"
                value="${escapeHtml(m.trip_note || "")}" maxlength="500"
@@ -15588,7 +15734,7 @@ function _tripTrailRowHtml(trip, m, color, seqLabel = "#1") {
     </div>
     <div class="trip-trail-controls">
       ${dayControl}
-      <button class="btn btn-sm btn-ghost" type="button" data-trip-action="edit-trail" data-id="${Number(m.id)}" aria-label="Edit ${escapeHtml(m.name)} in GPX Editor" title="Open in 2D/3D GPX Editor">✏ Edit</button>
+      <button class="btn btn-sm btn-ghost" type="button" data-trip-action="edit-trail" data-id="${Number(m.id)}" aria-label="Edit ${escapeHtml(m.name)} in GPX Editor" title="Open in 2D/3D GPX Editor">Edit</button>
       <button class="btn btn-sm ${isCutting ? "btn-primary" : "btn-ghost"}" type="button" data-trip-action="start-cut" data-id="${Number(m.id)}" aria-label="Split or cut ${escapeHtml(m.name)}" title="Split/cut loop or trail on map and discard unwanted section">✂ Cut</button>
       <button class="btn btn-sm ${m.reversed ? "btn-primary" : "btn-ghost"}" type="button" data-trip-action="toggle-reverse" data-id="${Number(m.id)}" aria-label="Reverse direction of ${escapeHtml(m.name)}" title="Reverse traversal direction (End → Start) in this plan">⇄</button>
       ${undoBtnHtml}
@@ -16031,7 +16177,7 @@ function _ensureTripMap() {
               <div class="popup-title">${escapeHtml(seqTag)} ${escapeHtml(member.name)} ${badges}</div>
               <div class="popup-loc">${fmtDist(member.distance_km)} • ↗ ${fmtElev(member.elevation_gain_m)} • ${escapeHtml(member.route_type || "")}</div>
               <div class="popup-actions" style="margin-top:7px;display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
-                <button class="btn btn-sm" type="button" data-trip-action="edit-trail" data-id="${Number(member.id)}">✏ Edit</button>
+                <button class="btn btn-sm" type="button" data-trip-action="edit-trail" data-id="${Number(member.id)}">Edit</button>
                 <button class="btn btn-sm" type="button" data-trip-action="start-cut" data-id="${Number(member.id)}">✂ Cut</button>
                 <button class="btn btn-sm" type="button" data-trip-action="toggle-reverse" data-id="${Number(member.id)}">⇄ ${member.reversed ? "Un-reverse" : "Reverse"}</button>
                 <button class="btn btn-sm" type="button" data-trip-action="open-elevation" data-id="${Number(member.id)}">⛰ Elevation</button>
@@ -16452,7 +16598,7 @@ function _attachTripMapContextMenu(targetMap) {
     if (hitTrail) {
       parts.push(`<div class="ctx-header">🗺 ${escapeHtml(hitTrail.name)}</div>`);
       parts.push(`<button type="button" class="ctx-item" data-trip-ctx="trail-focus">🔍 Focus &amp; Zoom to Trail</button>`);
-      parts.push(`<button type="button" class="ctx-item" data-trip-ctx="trail-edit">✏ Edit in GPX Editor</button>`);
+      parts.push(`<button type="button" class="ctx-item" data-trip-ctx="trail-edit">Edit in GPX Editor</button>`);
       parts.push(`<button type="button" class="ctx-item" data-trip-ctx="trail-cut">✂ Cut / Split Trail</button>`);
       parts.push(`<button type="button" class="ctx-item" data-trip-ctx="trail-reverse">${hitTrail.reversed ? "⇄ Restore Original Direction" : "⇄ Reverse Direction"}</button>`);
       parts.push(`<button type="button" class="ctx-item" data-trip-ctx="trail-elevation">⛰ Open Elevation Profile</button>`);
@@ -16472,7 +16618,7 @@ function _attachTripMapContextMenu(targetMap) {
       parts.push(`<button type="button" class="ctx-item" data-trip-ctx="conn-focus">🔍 Locate Connector</button>`);
       if (hitConnector.status === "ok") {
         parts.push(`<button type="button" class="ctx-item" data-trip-ctx="conn-promote">＋ Save &amp; Add as GPX Trail</button>`);
-        parts.push(`<button type="button" class="ctx-item" data-trip-ctx="conn-edit">✏ Edit Connector in GPX Editor</button>`);
+        parts.push(`<button type="button" class="ctx-item" data-trip-ctx="conn-edit">Edit Connector in GPX Editor</button>`);
         parts.push(`<button type="button" class="ctx-item" data-trip-ctx="conn-reverse">⇄ Reverse Connector</button>`);
       }
       parts.push(`<button type="button" class="ctx-item ctx-item-danger" data-trip-ctx="conn-delete-one">✕ Delete This Connector</button>`);
@@ -16940,7 +17086,7 @@ function _focusTripConnector(legIdx, { fit = true, popupLngLat = null, clickedVa
     const popupBtns = conn.status === "ok"
       ? `<div class="popup-actions" style="margin-top:7px;display:flex;gap:5px;flex-wrap:wrap;">
            <button class="btn btn-sm btn-primary" type="button" data-trip-action="promote-connector" data-leg="${Number(legIdx)}">＋ Add GPX</button>
-           <button class="btn btn-sm" type="button" data-trip-action="edit-connector" data-leg="${Number(legIdx)}">✏ Edit</button>
+           <button class="btn btn-sm" type="button" data-trip-action="edit-connector" data-leg="${Number(legIdx)}">Edit</button>
            <button class="btn btn-sm" type="button" data-trip-action="reverse-connector" data-leg="${Number(legIdx)}">⇄ Reverse</button>
            <button class="btn btn-sm btn-danger-ghost" type="button" data-trip-action="delete-connector" data-leg="${Number(legIdx)}">✕ Delete</button>
          </div>`
@@ -17301,7 +17447,7 @@ function renderTripPickerList() {
           <input type="checkbox" class="trip-picker-check" data-id="${Number(t.id)}"
                  ${tripsState.pickerSelected.has(t.id) ? "checked" : ""} ${already ? "disabled" : ""} />
           <span class="send-trail-row-main">
-            <span class="send-trail-row-name">${escapeHtml(t.name)}${difficultyBadgeHtml(t.difficulty)}${already ? ' <span class="mini-tag">In trip ✓</span>' : ""}</span>
+            <span class="send-trail-row-name">${escapeHtml(t.name)}${difficultyBadgeHtml(t.difficulty) || estimatedDifficultyBadgeHtml(t)}${already ? ' <span class="mini-tag">In trip ✓</span>' : ""}</span>
             <span class="send-trail-row-meta">${escapeHtml(meta)}</span>
           </span>
         </label>`;
@@ -19956,6 +20102,46 @@ function _setDroneRoute(targetMap, path) {
   } catch {}
 }
 
+function _syncDroneElevationChart(pose) {
+  if (!_droneState.active || !_droneState.path) return;
+  let prof = null;
+  let ctrl = null;
+  if (_droneState.mode === "map") {
+    const drawer = document.getElementById("elev-drawer");
+    if (drawer && !drawer.classList.contains("hidden")) {
+      prof = activeMainProfile;
+      ctrl = activeMainChartCtrl;
+    }
+  } else if (_droneState.mode === "explore") {
+    const drawer = document.getElementById("explore-elev-drawer");
+    if (drawer && !drawer.classList.contains("hidden")) {
+      prof = activeExploreProfile;
+      ctrl = activeExploreChartCtrl;
+    }
+  }
+  if (!prof || !ctrl || typeof ctrl.highlightPoint !== "function") return;
+  const pts = (prof.profile || []).filter((p) => p.ele_m != null);
+  if (!pts.length) return;
+  const maxD = Math.max(0.001, pts[pts.length - 1].d_km);
+  const frac = Math.max(0, Math.min(1, Number(pose?.trailDistM || 0) / Math.max(1, _droneState.path.totalM)));
+  const targetKm = frac * maxD;
+  let best = pts[0];
+  let bestDiff = Infinity;
+  for (const p of pts) {
+    const diff = Math.abs(p.d_km - targetKm);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = p;
+    }
+  }
+  ctrl.highlightPoint(best);
+}
+
+function _clearDroneElevationChart() {
+  try { activeMainChartCtrl?.clear?.(); } catch {}
+  try { activeExploreChartCtrl?.clear?.(); } catch {}
+}
+
 function _setDroneMarker(targetMap, pt) {
   if (!targetMap || !targetMap.getSource("drone-marker")) return;
   const features = pt
@@ -20093,6 +20279,7 @@ function _applyDroneFrame(u, dtS) {
   } catch {}
 
   _setDroneMarker(m, pose.marker);
+  _syncDroneElevationChart(pose);
   _updateDroneHud(pose);
 }
 
@@ -20320,6 +20507,7 @@ function stopDroneFlight({ restoreCamera = true } = {}) {
   _droneState.smoothedBearing = null;
   _droneState.safeZoomBack = 0;
   _droneState.safePitchDrop = 0;
+  _clearDroneElevationChart();
 
   document.getElementById("drone-hud")?.classList.add("hidden");
   if (saved && m) _restoreMapAfterDrone(saved, m, { restoreCamera });

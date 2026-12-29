@@ -359,9 +359,17 @@ input:focus, select:focus {
 }
 
 .trail-item-title {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
   font-size: 13px;
   font-weight: 600;
   margin-bottom: 3px;
+}
+.trail-item-title-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .trail-item-meta {
@@ -2715,6 +2723,15 @@ input:focus, select:focus {
   background: rgba(239, 68, 68, 0.16);
   border-color: rgba(239, 68, 68, 0.45);
   color: #fca5a5;
+}
+.btn.btn-icon-trash {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+.btn-sm.btn-icon-trash {
+  padding: 3px 7px;
 }
 
 .update-pill {

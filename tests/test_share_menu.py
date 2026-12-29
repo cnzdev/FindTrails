@@ -306,10 +306,12 @@ def test_share_menu_model_gating_node():
 const mac = shareMenuModel({canShareFiles:true, clipboardFiles:true,
   revealLabel:"Reveal in Finder", pasteHint:"Paste into Messages or Mail to attach",
   fileCount:3, downloadLabel:"Download .zip"});
+const trailWin = shareMenuModel({canShareFiles:false, clipboardFiles:true,
+  canViewExplore:true, fileCount:1});
 const linux = shareMenuModel({canShareFiles:false, clipboardFiles:false,
   revealLabel:"Open containing folder", fileCount:1, downloadLabel:"Download GPX"});
 const gpxNav = {share(){}, canShare(d){ return d.files[0].type.startsWith("image/"); }};
-console.log(JSON.stringify({mac, linux,
+console.log(JSON.stringify({mac, trailWin, linux,
   gpx: canShareFileType("application/gpx+xml", gpxNav),
   png: canShareFileType("image/png", gpxNav),
   none: canShareFileType("image/png", {})}));
@@ -317,11 +319,16 @@ console.log(JSON.stringify({mac, linux,
     res = subprocess.run([node, "-e", harness], capture_output=True, text=True, timeout=30)
     assert res.returncode == 0, res.stderr
     out = json.loads(res.stdout)
-    assert [i["id"] for i in out["mac"]] == ["share", "copy", "reveal", "link", "download"]
-    assert out["mac"][1]["label"] == "Copy 3 files"
-    assert out["mac"][2]["label"] == "Reveal in Finder"
-    # No navigator.share for the type -> Share… omitted; Copy disabled honestly.
-    assert [i["id"] for i in out["linux"]] == ["copy", "reveal", "link", "download"]
-    assert out["linux"][0]["enabled"] is False
-    assert out["linux"][0]["label"] == "Copy file"
+    # Share link + QR… is always first; Download is omitted (dedicated button already exists).
+    assert [i["id"] for i in out["mac"]] == ["link", "reveal", "copy", "share"]
+    assert out["mac"][0]["label"] == "Share link + QR…"
+    assert out["mac"][1]["label"] == "Reveal in Finder"
+    assert out["mac"][2]["label"] == "Copy 3 files"
+    # Trails & trips replace Reveal in Explorer with View in Explore tab.
+    assert [i["id"] for i in out["trailWin"]] == ["link", "explore", "copy"]
+    assert out["trailWin"][1]["label"] == "View in Explore tab"
+    # No navigator.share for the type -> OS Share omitted; Copy disabled honestly.
+    assert [i["id"] for i in out["linux"]] == ["link", "reveal", "copy"]
+    assert out["linux"][2]["enabled"] is False
+    assert out["linux"][2]["label"] == "Copy file"
     assert out["gpx"] is False and out["png"] is True and out["none"] is False

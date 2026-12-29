@@ -83,6 +83,12 @@ def test_library_sidebar_groups_moveable_popups_and_local_server_badge():
     assert ".maplibregl-popup.popup-moved .maplibregl-popup-tip" in CSS
     assert ".maplibregl-popup.popup-dragging .maplibregl-popup-content" in CSS
 
+    # 3b) Drone Chase elevation graph sync, "Used in:" trip badges, icon-only trash button, clean Edit
+    assert "function _syncDroneElevationChart" in JS and "_syncDroneElevationChart(pose)" in JS
+    assert "Used in: " in JS
+    assert "const TRASH_ICON_SVG" in JS and "btn-icon-trash" in CSS
+    assert "View in Explore tab" in JS
+
     # 4) Flattening a custom multi-segment GPX without waypoints injects <wpt> transition markers
     multi_custom = (
         b'<?xml version="1.0" encoding="UTF-8"?>'

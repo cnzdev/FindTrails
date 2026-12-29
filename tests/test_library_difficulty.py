@@ -160,6 +160,8 @@ def test_ui_badge_in_library_surfaces():
     assert "difficultyBadgeHtml(t.difficulty)" in JS  # My Trails row
     assert "difficultyBadgeHtml(props.difficulty)" in JS  # library popup
     assert "difficultyBadgeHtml(trail.difficulty)" in JS  # elevation drawer
+    assert "estimatedDifficultyBadgeHtml(t)" in JS  # fallback difficulty rating when untagged
+    assert 'activityIconsHtml(t.activities, `${t.name || ""} ${t.notes || ""}`)' in JS  # route activity icons on My Trails cards
     assert "onclick=" not in JS
 
 

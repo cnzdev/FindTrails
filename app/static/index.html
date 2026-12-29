@@ -211,7 +211,7 @@
               <a id="elev-globe" class="btn btn-sm btn-ghost icon-btn globe-btn hidden" target="_blank" rel="noopener" title="Search Google for this trail" aria-label="Search Google for this trail" style="text-decoration:none;">🌐</a>
               <span class="muted small" id="elev-stats"></span>
             </div>
-            <button class="btn btn-sm" id="btn-elev-share" type="button" aria-haspopup="menu" aria-expanded="false" title="Share, copy, reveal, or download this trail file">Share…</button>
+            <button class="btn btn-sm" id="btn-elev-share" type="button" aria-haspopup="menu" aria-expanded="false" title="Share this trail">Share</button>
             <button class="btn btn-sm btn-ghost" id="btn-close-elev" aria-label="Close elevation profile" type="button">✕</button>
           </div>
           <div id="elev-chart-container" class="elev-chart-container"></div>
@@ -254,7 +254,7 @@
                 <button class="btn btn-primary btn-sm" id="btn-trip-add-trails" type="button">＋ Add trails</button>
                 <button class="btn btn-sm" id="btn-trip-send" type="button" title="Send every trail in this trip to a plugged-in Garmin in one operation">↗ Send trip to device</button>
                 <button class="btn btn-sm" id="btn-trip-export" type="button" title="Download this trip's GPX files as a .zip">Export .zip</button>
-                <button class="btn btn-sm" id="btn-trip-share" type="button" aria-haspopup="menu" aria-expanded="false" title="Share, copy, reveal, or download this trip's GPX files">Share…</button>
+                <button class="btn btn-sm" id="btn-trip-share" type="button" aria-haspopup="menu" aria-expanded="false" title="Share this trip">Share</button>
                 <label class="trips-archived-toggle" title="Prefix course names with their trip date (2027-04-12 Trail Name) so they sort chronologically on the device. Copies only — library trails are untouched."><input type="checkbox" id="trip-date-prefix" checked /> Date-prefix names</label>
                 <label class="trips-archived-toggle" title="Rebuild Left/Right course points from each trail's geometry so the watch prompts at turns."><input type="checkbox" id="trip-turn-cues" checked /> Turn cues</label>
                 <button class="btn btn-sm btn-ghost" id="btn-trip-edit" type="button">Edit details</button>
@@ -375,7 +375,7 @@
                     <input type="text" id="trip-superset-name" maxlength="120" aria-label="Combined plan GPX name" placeholder="Combined GPX name..." />
                     <button class="btn btn-sm" id="btn-trip-save-gpx" type="button" title="Save all ordered trails + generated connectors + boundary markers as one GPX in My Trails; re-saving updates the same combined trail (.bak kept)">💾 Save Single GPX</button>
                     <button class="btn btn-sm" id="btn-trip-save-gpx-as" type="button" title="Save the combined plan as a separate new trail in My Trails">Save As New</button>
-                    <button class="btn btn-sm btn-primary" id="btn-trip-save-open-editor" type="button" title="Save as one combined GPX and open immediately in the 2D/3D GPX Editor to fine-tune">✏ Save &amp; Open in Editor</button>
+                    <button class="btn btn-sm btn-primary" id="btn-trip-save-open-editor" type="button" title="Save as one combined GPX and open immediately in the 2D/3D GPX Editor to fine-tune">Save &amp; Open in Editor</button>
                   </div>
                 </div>
               </div>
@@ -1540,7 +1540,7 @@
       <div class="snapshot-actions">
         <button class="btn btn-primary" id="btn-snapshot-copy" type="button">📋 Copy Image</button>
         <button class="btn" id="btn-snapshot-download" type="button">⬇ Download</button>
-        <button class="btn" id="btn-snapshot-share" type="button" aria-haspopup="menu" aria-expanded="false" title="Share, copy, reveal, or download this snapshot file">📤 Share…</button>
+        <button class="btn" id="btn-snapshot-share" type="button" aria-haspopup="menu" aria-expanded="false" title="Share this snapshot">📤 Share</button>
         <button class="btn btn-ghost" id="btn-snapshot-print" type="button">🖨 Print / Save PDF</button>
         <button class="btn" id="btn-snapshot-gallery-save" type="button" title="Keep this snapshot in the in-app gallery">🖼 Save to Gallery</button>
       </div>
@@ -1578,8 +1578,8 @@
           <button class="btn btn-ghost" id="btn-gallery-back" type="button">← Back to gallery</button>
           <button class="btn" id="btn-gallery-download" type="button">⬇ Download</button>
           <button class="btn" id="btn-gallery-copy" type="button">📋 Copy Image</button>
-          <button class="btn" id="btn-gallery-share" type="button" aria-haspopup="menu" aria-expanded="false" title="Share, copy, reveal, or download this snapshot file">Share…</button>
-          <button class="btn btn-danger-ghost" id="btn-gallery-delete" type="button">🗑 Delete</button>
+          <button class="btn" id="btn-gallery-share" type="button" aria-haspopup="menu" aria-expanded="false" title="Share this snapshot">Share</button>
+          <button class="btn btn-danger-ghost btn-icon-trash" id="btn-gallery-delete" type="button" aria-label="Delete snapshot" title="Delete snapshot"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button>
         </div>
       </div>
     </div>
