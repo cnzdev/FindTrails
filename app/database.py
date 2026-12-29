@@ -1004,8 +1004,12 @@ def query_discovered_in_bbox(
     east: float,
     limit: int = 500,
     center: tuple[float, float] | None = None,
+    *,
+    include_unnamed: bool = False,
 ) -> list[dict[str, Any]]:
     clause, params = _bbox_clause((south, north, west, east))
+    if not include_unnamed:
+        clause = f"({clause}) AND source <> 'osm_unnamed'"
     if center is not None:
         # Nearest start point to viewport center first: a LIMIT cap must
         # not silently keep an alphabetical slice (a centered "Z…" trail
@@ -1043,9 +1047,16 @@ def get_all_existing_source_keys() -> set[str]:
 
 
 def count_discovered_in_bbox(
-    south: float, north: float, west: float, east: float
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+    *,
+    include_unnamed: bool = False,
 ) -> int:
     clause, params = _bbox_clause((south, north, west, east))
+    if not include_unnamed:
+        clause = f"({clause}) AND source <> 'osm_unnamed'"
     with get_db() as conn:
         row = conn.execute(
             f"SELECT COUNT(*) AS cnt FROM discovered_cache WHERE {clause}", params

@@ -761,4 +761,30 @@ def test_step_by_step_single_leg_generation_and_scoped_reversals(
     assert [c["leg_index"] for c in final_conns] == [0, 1]
     assert final_conns[0]["selected_profile"] == "balanced"
 
+    # Step 3: Optional return-to-start leg (leg_index = len(trails) - 1 = 2: t3 end -> t1 start)
+    corrs = client.post(
+        f"/api/trips/{trip_id}/connectors/corridors?include_return=true",
+        headers=AUTH,
+        json={},
+    )
+    assert corrs.status_code == 200
+    assert any(c.get("is_return") and c["leg_index"] == 2 for c in corrs.json()["corridors"])
+
+    ret = client.post(f"/api/trips/{trip_id}/connectors/leg/2/generate", headers=AUTH, json={})
+    assert ret.status_code == 200
+    ret_conns = ret.json()["trip"]["connectors"]
+    assert [c["leg_index"] for c in ret_conns] == [0, 1, 2]
+    assert ret_conns[2]["from_trail_id"] == t3["id"]
+    assert ret_conns[2]["to_trail_id"] == t1["id"]
+
+    # Combined GPX includes the return-to-start connector and Finish (Back at Start) waypoint
+    from app.trips import build_trip_combined_gpx_bytes
+
+    gpx_bytes, _fname, meta = build_trip_combined_gpx_bytes(trip_id, single_segment=False)
+    xml = gpx_bytes.decode("utf-8")
+    assert "Return to Start" in xml
+    assert "Finish (Back at Start)" in xml
+    assert meta["connector_segments"] >= 1
+
+
 

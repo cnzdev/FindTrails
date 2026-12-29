@@ -1079,7 +1079,9 @@ def trip_memberships() -> dict[str, list[str]]:
 
 # ---------------------------------------------------------- Area Candidates
 
-def get_trip_area_candidates(trip_id: int) -> dict[str, Any] | None:
+def get_trip_area_candidates(
+    trip_id: int, *, include_unnamed: bool = False
+) -> dict[str, Any] | None:
     """Return all My Trails + Explore cached trails in the trip's area bbox."""
     trip = get_trip(trip_id, include_geojson=False)
     if not trip:
@@ -1120,7 +1122,9 @@ def get_trip_area_candidates(trip_id: int) -> dict[str, Any] | None:
     tol = 0.00004
 
     lib_rows = list_trails_in_bbox(s, n, w, e, include_geojson=True, limit=300, order_center=center)
-    disc_rows = query_discovered_in_bbox(s, n, w, e, limit=350, center=center)
+    disc_rows = query_discovered_in_bbox(
+        s, n, w, e, limit=350, center=center, include_unnamed=include_unnamed
+    )
     saved_source_keys = get_existing_source_keys_for([r["cache_key"] for r in disc_rows])
 
     candidates: list[dict[str, Any]] = []
@@ -1199,6 +1203,7 @@ async def scan_trip_area_candidates(
     area_bbox: Any = None,
     refresh: bool = False,
     max_tiles: int = 9,
+    include_unnamed: bool = False,
 ) -> dict[str, Any] | None:
     """Update optional area_bbox, run live public trail discovery (OSM / USFS / NPS / etc.)
     for uncached tiles in the area, and return both library and discovered non-library candidates."""
@@ -1209,7 +1214,7 @@ async def scan_trip_area_candidates(
         if updated is None:
             return None
 
-    base = get_trip_area_candidates(trip_id)
+    base = get_trip_area_candidates(trip_id, include_unnamed=include_unnamed)
     if base is None:
         return None
     bbox = base.get("area_bbox")
@@ -1222,7 +1227,7 @@ async def scan_trip_area_candidates(
         return base
 
     s, n, w, e = bbox["south"], bbox["north"], bbox["west"], bbox["east"]
-    plan = plan_explore_tiles(s, n, w, e, refresh=refresh)
+    plan = plan_explore_tiles(s, n, w, e, refresh=refresh, include_unnamed=include_unnamed)
     tiles = plan.get("tiles") or []
     uncached = [t for t in tiles if not t.get("cached")]
     cached_count = len(tiles) - len(uncached)
@@ -1242,6 +1247,7 @@ async def scan_trip_area_candidates(
         async def _scan_one(tile: dict[str, Any]) -> tuple[bool, int, str | None]:
             async with sem:
                 try:
+                    extra_kw = {"include_unnamed": True} if include_unnamed else {}
                     res = await explore_bbox(
                         float(tile["south"]),
                         float(tile["north"]),
@@ -1249,6 +1255,7 @@ async def scan_trip_area_candidates(
                         float(tile["east"]),
                         refresh=refresh,
                         tile_key=str(tile["tile_key"]),
+                        **extra_kw,
                     )
                     return True, int(res.get("newly_cached") or 0), None
                 except Exception as exc:
@@ -1262,7 +1269,7 @@ async def scan_trip_area_candidates(
             elif err:
                 scan_warnings.append(err)
 
-    refreshed = get_trip_area_candidates(trip_id)
+    refreshed = get_trip_area_candidates(trip_id, include_unnamed=include_unnamed)
     if refreshed is None:
         return None
     refreshed["scanned_tiles"] = scanned_tiles
@@ -1656,7 +1663,7 @@ def promote_trip_connector_to_trail(
     to_name = (
         trip["trails"][leg + 1]["name"]
         if 0 <= leg + 1 < len(trip["trails"])
-        else f"Trail {leg + 2}"
+        else (trip["trails"][0]["name"] if leg == len(trip["trails"]) - 1 and trip["trails"] else f"Trail {leg + 2}")
     )
     base_name = (new_name or "").strip() or f"Connector - {from_name} to {to_name}"
     clean_name = sanitize_fs_name(base_name, "Connector").strip()[:110] or "Connector"
@@ -1770,7 +1777,10 @@ def promote_trip_connector_to_trail(
 
 
 def preview_trip_corridors(
-    trip_id: int, rules_override: dict[str, Any] | None = None
+    trip_id: int,
+    rules_override: dict[str, Any] | None = None,
+    *,
+    include_return: bool = False,
 ) -> list[dict[str, Any]] | None:
     """Per-leg real search corridors, without solving (for the map outline).
 
@@ -1791,6 +1801,17 @@ def preview_trip_corridors(
         start = (float(a["effective_end_lat"]), float(a["effective_end_lon"]))
         end = (float(b["effective_start_lat"]), float(b["effective_start_lon"]))
         out.append({"leg_index": i, "corridor": search_corridor_bounds(start, end, rules)})
+    if include_return and len(trails) >= 1:
+        a, b = trails[-1], trails[0]
+        start = (float(a["effective_end_lat"]), float(a["effective_end_lon"]))
+        end = (float(b["effective_start_lat"]), float(b["effective_start_lon"]))
+        out.append(
+            {
+                "leg_index": len(trails) - 1,
+                "corridor": search_corridor_bounds(start, end, rules),
+                "is_return": True,
+            }
+        )
     return out
 
 
@@ -1877,7 +1898,11 @@ def _save_leg_connector_conn(
 async def generate_trip_connector_leg(
     trip_id: int, leg_index: int, rules_override: dict[str, Any] | None = None
 ) -> dict[str, Any] | None:
-    """Solve and persist connector variants for a single leg without disturbing other legs."""
+    """Solve and persist connector variants for a single leg without disturbing other legs.
+
+    ``leg_index == len(trails) - 1`` is the optional return-to-start leg connecting
+    the end of the last trail back to the start of Trail #1.
+    """
     if rules_override is not None:
         updated = update_trip(trip_id, {"connector_rules": rules_override})
         if not updated:
@@ -1886,10 +1911,12 @@ async def generate_trip_connector_leg(
     if not trip:
         return None
     trails = trip["trails"]
-    if leg_index < 0 or leg_index >= len(trails) - 1:
+    if not trails or leg_index < 0 or leg_index >= len(trails):
         raise ValueError(f"Connector leg {leg_index} is out of range for {len(trails)} trails")
     rules = ConnectorRules.from_dict(trip.get("connector_rules"))
-    a, b = trails[leg_index], trails[leg_index + 1]
+    is_return = leg_index == len(trails) - 1
+    a = trails[leg_index]
+    b = trails[0] if is_return else trails[leg_index + 1]
     from_id, to_id = int(a["id"]), int(b["id"])
     preferred = None
     for c in trip.get("connectors") or []:
@@ -2598,16 +2625,93 @@ def build_trip_combined_gpx_bytes(
                     )
                 )
         else:
-            gpx.waypoints.append(
-                gpxpy.gpx.GPXWaypoint(
-                    latitude=p_end.latitude,
-                    longitude=p_end.longitude,
-                    elevation=p_end.elevation,
-                    name=f"Finish: {member['name']}",
-                    symbol="Flag, Red",
-                    description=f"Plan finish at end of real trail '{member['name']}'{dir_suffix}.",
+            ret_conn = conn_by_leg.get(idx)
+            rgeo = (ret_conn or {}).get("geojson") if ret_conn else None
+            rcoords = (rgeo or {}).get("coordinates") if isinstance(rgeo, dict) else None
+            if ret_conn and ret_conn.get("status") == "ok" and isinstance(rcoords, list) and len(rcoords) >= 2:
+                first_member = trails[0]
+                gpx.waypoints.append(
+                    gpxpy.gpx.GPXWaypoint(
+                        latitude=p_end.latitude,
+                        longitude=p_end.longitude,
+                        elevation=p_end.elevation,
+                        name=f"Return to Start ({member['name']} -> {first_member['name']})",
+                        symbol="Crossing",
+                        description=(
+                            f"End of real trail '{member['name']}'. "
+                            f"Return-to-start connecting route back to '{first_member['name']}': {ret_conn.get('summary') or ''}."
+                        ),
+                    )
                 )
-            )
+                rpts: list[gpxpy.gpx.GPXTrackPoint] = []
+                for cpt in rcoords:
+                    if isinstance(cpt, (list, tuple)) and len(cpt) >= 2:
+                        cele = float(cpt[2]) if len(cpt) >= 3 and cpt[2] is not None else None
+                        if (
+                            cele is not None
+                            and cele == 0.0
+                            and p_end.elevation is not None
+                            and abs(float(p_end.elevation)) > 20.0
+                        ):
+                            cele = float(p_end.elevation)
+                        rpts.append(
+                            gpxpy.gpx.GPXTrackPoint(
+                                latitude=float(cpt[1]),
+                                longitude=float(cpt[0]),
+                                elevation=cele,
+                            )
+                        )
+                ret_span_m = (
+                    haversine_m(
+                        rpts[0].latitude, rpts[0].longitude, rpts[-1].latitude, rpts[-1].longitude
+                    )
+                    if len(rpts) >= 2
+                    else 0.0
+                )
+                if len(rpts) >= 2 and (len(rpts) > 2 or ret_span_m > 1.0):
+                    if single_segment:
+                        _append_joined_points(merged_single_pts, rpts)
+                    else:
+                        rseg = gpxpy.gpx.GPXTrackSegment()
+                        rext = ET.Element("trail_origin")
+                        rext.text = "connector"
+                        rseg.extensions.append(rext)
+                        rseg.points.extend(rpts)
+                        trk.segments.append(rseg)
+                    conn_seg_count += 1
+                    r_end = rpts[-1]
+                    gpx.waypoints.append(
+                        gpxpy.gpx.GPXWaypoint(
+                            latitude=r_end.latitude,
+                            longitude=r_end.longitude,
+                            elevation=r_end.elevation,
+                            name=f"Finish (Back at Start): {first_member['name']}",
+                            symbol="Flag, Red",
+                            description=f"Plan finish back at start of '{first_member['name']}'.",
+                        )
+                    )
+                else:
+                    gpx.waypoints.append(
+                        gpxpy.gpx.GPXWaypoint(
+                            latitude=p_end.latitude,
+                            longitude=p_end.longitude,
+                            elevation=p_end.elevation,
+                            name=f"Finish: {member['name']}",
+                            symbol="Flag, Red",
+                            description=f"Plan finish at end of real trail '{member['name']}'{dir_suffix}.",
+                        )
+                    )
+            else:
+                gpx.waypoints.append(
+                    gpxpy.gpx.GPXWaypoint(
+                        latitude=p_end.latitude,
+                        longitude=p_end.longitude,
+                        elevation=p_end.elevation,
+                        name=f"Finish: {member['name']}",
+                        symbol="Flag, Red",
+                        description=f"Plan finish at end of real trail '{member['name']}'{dir_suffix}.",
+                    )
+                )
 
     if single_segment and len(merged_single_pts) >= 2:
         only_seg = gpxpy.gpx.GPXTrackSegment()

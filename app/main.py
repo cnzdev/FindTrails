@@ -2811,10 +2811,13 @@ def api_explore_plan(
     west: float = Query(...),
     east: float = Query(...),
     refresh: bool = Query(default=False),
+    include_unnamed: bool = Query(default=False),
 ) -> dict[str, Any]:
     from app.explore import plan_explore_tiles
 
-    return plan_explore_tiles(south, north, west, east, refresh=refresh)
+    return plan_explore_tiles(
+        south, north, west, east, refresh=refresh, include_unnamed=include_unnamed
+    )
 
 
 @app.get("/api/explore/bbox")
@@ -2826,12 +2829,20 @@ async def api_explore_bbox(
     refresh: bool = Query(default=False),
     tile_key: str | None = Query(default=None),
     zoom: float | None = Query(default=None),
+    include_unnamed: bool = Query(default=False),
 ) -> dict[str, Any]:
     from app.explore import explore_bbox
 
     try:
         return await explore_bbox(
-            south, north, west, east, refresh=refresh, tile_key=tile_key, zoom=zoom
+            south,
+            north,
+            west,
+            east,
+            refresh=refresh,
+            tile_key=tile_key,
+            zoom=zoom,
+            include_unnamed=include_unnamed,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -2848,6 +2859,7 @@ async def api_explore_bbox_stream(
     refresh: bool = Query(default=False),
     tile_key: str | None = Query(default=None),
     zoom: float | None = Query(default=None),
+    include_unnamed: bool = Query(default=False),
 ):
     from fastapi.responses import StreamingResponse
     from app.explore import stream_explore_bbox
@@ -2855,7 +2867,14 @@ async def api_explore_bbox_stream(
     async def _ndjson_gen():
         try:
             async for evt in stream_explore_bbox(
-                south, north, west, east, refresh=refresh, tile_key=tile_key, zoom=zoom
+                south,
+                north,
+                west,
+                east,
+                refresh=refresh,
+                tile_key=tile_key,
+                zoom=zoom,
+                include_unnamed=include_unnamed,
             ):
                 yield json.dumps(evt, separators=(",", ":")) + "\n"
         except ValueError as exc:
@@ -2878,6 +2897,7 @@ async def api_explore_cached(
     west: float = Query(...),
     east: float = Query(...),
     zoom: float | None = Query(default=None),
+    include_unnamed: bool = Query(default=False),
 ) -> Response:
     """Cached discovered + library bundle, decimated by zoom.
 
@@ -2895,7 +2915,7 @@ async def api_explore_cached(
     # the event loop (see explore.get_cached_explore_bbox_bytes).
     body = await loop.run_in_executor(
         get_worker_pool(), get_cached_explore_bbox_bytes,
-        south, north, west, east, zoom,
+        south, north, west, east, zoom, include_unnamed,
     )
     return Response(content=body, media_type="application/json")
 
@@ -3388,6 +3408,7 @@ class TripAreaTrailsRequest(BaseModel):
 class TripAreaScanRequest(BaseModel):
     area_bbox: dict[str, Any] | None = None
     refresh: bool = False
+    include_unnamed: bool = False
 
 
 class TripTrailUpdateRequest(BaseModel):
@@ -3618,10 +3639,12 @@ def api_reorder_trip_trails(trip_id: int, req: TripTrailsRequest) -> dict[str, A
 
 
 @app.get("/api/trips/{trip_id}/area-candidates")
-def api_trip_area_candidates(trip_id: int) -> dict[str, Any]:
+def api_trip_area_candidates(
+    trip_id: int, include_unnamed: bool = Query(default=False)
+) -> dict[str, Any]:
     from app.trips import get_trip_area_candidates
 
-    data = get_trip_area_candidates(trip_id)
+    data = get_trip_area_candidates(trip_id, include_unnamed=include_unnamed)
     if data is None:
         raise HTTPException(status_code=404, detail="Trip not found")
     return data
@@ -3635,7 +3658,10 @@ async def api_scan_trip_area_candidates(
 
     try:
         data = await scan_trip_area_candidates(
-            trip_id, area_bbox=req.area_bbox, refresh=req.refresh
+            trip_id,
+            area_bbox=req.area_bbox,
+            refresh=req.refresh,
+            include_unnamed=req.include_unnamed,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -3700,11 +3726,15 @@ def api_apply_trip_reversals(
 
 @app.post("/api/trips/{trip_id}/connectors/corridors")
 def api_preview_trip_corridors(
-    trip_id: int, req: TripConnectorGenerateRequest
+    trip_id: int,
+    req: TripConnectorGenerateRequest,
+    include_return: bool = Query(default=False),
 ) -> dict[str, Any]:
     from app.trips import preview_trip_corridors
 
-    corridors = preview_trip_corridors(trip_id, rules_override=req.rules)
+    corridors = preview_trip_corridors(
+        trip_id, rules_override=req.rules, include_return=include_return
+    )
     if corridors is None:
         raise HTTPException(status_code=404, detail="Trip not found")
     return {"corridors": corridors}

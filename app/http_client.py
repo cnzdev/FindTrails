@@ -52,17 +52,34 @@ async def _post_overpass(query: str, timeout: float = 16.0) -> list[dict[str, An
 
 
 async def fetch_overpass_trail_elements(
-    south: float, north: float, west: float, east: float
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+    *,
+    include_unnamed: bool = False,
 ) -> list[dict[str, Any]]:
     """
-    Fetch only named trail/piste ways + skeleton nodes from Overpass API.
-    Avoids downloading buildings/roads in dense urban-adjacent areas (20x+ faster than /map.json).
+    Fetch trail/piste ways + skeleton nodes from Overpass API.
+    Always includes named trails and ref-numbered trails; optionally includes
+    unnamed dirt/backcountry paths, tracks, and bridleways (excluding paved
+    sidewalks/crosswalks and private access).
     """
+    bb = f"{south:.5f},{west:.5f},{north:.5f},{east:.5f}"
+    unnamed_clause = (
+        f'  way["highway"~"^(path|track|bridleway)$"]["footway"!~"^(sidewalk|crossing|traffic_island|link)$"]'
+        f'["surface"!~"^(asphalt|paved|concrete|concrete:plates|concrete:lanes|paving_stones|cobblestone|sett|metal|wood)$"]'
+        f'["access"!~"^(private|no)$"]({bb});\n'
+        if include_unnamed
+        else ""
+    )
     q = (
         f"[out:json][timeout:14];\n"
         f"(\n"
-        f'  way["highway"~"^(path|footway|track|bridleway|cycleway|steps)$"]["name"]({south:.5f},{west:.5f},{north:.5f},{east:.5f});\n'
-        f'  way["piste:type"]["name"]({south:.5f},{west:.5f},{north:.5f},{east:.5f});\n'
+        f'  way["highway"~"^(path|footway|track|bridleway|cycleway|steps)$"]["name"]({bb});\n'
+        f'  way["highway"~"^(path|footway|track|bridleway|cycleway|steps)$"]["ref"]({bb});\n'
+        f'  way["piste:type"]["name"]({bb});\n'
+        f"{unnamed_clause}"
         f");\n"
         f"out body;\n"
         f">;\n"

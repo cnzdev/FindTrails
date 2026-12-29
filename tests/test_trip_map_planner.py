@@ -298,3 +298,40 @@ def test_planned_trip_elevation_profile_order_zero_stub_and_checkpoints() -> Non
     assert not any("Connector 1->2" in n for n in cp_names)
 
 
+def test_ref_only_and_optional_unnamed_dirt_trails() -> None:
+    from app.explore import _parse_osm_trail_elements
+
+    elements = [
+        {"type": "node", "id": 1, "lat": 33.5350, "lon": -112.0110},
+        {"type": "node", "id": 2, "lat": 33.5370, "lon": -112.0110},  # ~222 m
+        {"type": "node", "id": 3, "lat": 33.5350, "lon": -112.0120},
+        {"type": "node", "id": 4, "lat": 33.5372, "lon": -112.0120},  # ~244 m
+        {"type": "node", "id": 5, "lat": 33.5350, "lon": -112.0130},
+        {"type": "node", "id": 6, "lat": 33.5370, "lon": -112.0130},
+        # 1) ref-only numbered trail (no name tag) -> always included as osm_park
+        {"type": "way", "id": 101, "nodes": [1, 2], "tags": {"highway": "path", "ref": "200B"}},
+        # 2) unnamed dirt path -> only included when include_unnamed=True
+        {"type": "way", "id": 102, "nodes": [3, 4], "tags": {"highway": "path", "surface": "dirt"}},
+        # 3) unnamed paved sidewalk -> NEVER included even when include_unnamed=True
+        {"type": "way", "id": 103, "nodes": [5, 6], "tags": {"highway": "path", "surface": "asphalt"}},
+    ]
+
+    default_recs = _parse_osm_trail_elements(elements, "United States", "Arizona", include_unnamed=False)
+    assert [r["name"] for r in default_recs] == ["Trail 200B"]
+    assert default_recs[0]["source"] == "osm_park"
+
+    with_unnamed = _parse_osm_trail_elements(elements, "United States", "Arizona", include_unnamed=True)
+    sources = {r["source"] for r in with_unnamed}
+    assert sources == {"osm_park", "osm_unnamed"}
+    assert len(with_unnamed) == 2
+    unnamed_rec = next(r for r in with_unnamed if r["source"] == "osm_unnamed")
+    assert unnamed_rec["name"].startswith("Unnamed Trail (")
+
+    html = (ROOT / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    js = (ROOT / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    assert 'id="explore-include-unnamed"' in html
+    assert 'id="trip-area-include-unnamed"' in html
+    assert "function _exploreIncludeUnnamed(" in js
+
+
+

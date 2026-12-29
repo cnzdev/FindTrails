@@ -418,6 +418,9 @@
                   <label class="checkbox-inline small">
                     <input type="checkbox" id="trip-area-hide-added" /> Hide in plan
                   </label>
+                  <label class="checkbox-inline small" title="Also show unnamed backcountry/dirt paths and tracks in this area (excludes paved sidewalks)">
+                    <input type="checkbox" id="trip-area-include-unnamed" /> Unnamed dirt trails
+                  </label>
                 </div>
                 <div id="trip-area-list" class="trip-area-list"></div>
               </section>
@@ -677,6 +680,10 @@
             <label class="checkbox-inline" style="margin-left:4px;font-size:11.5px;">
               <input type="checkbox" id="explore-hide-saved" />
               Hide in My Trails
+            </label>
+            <label class="checkbox-inline" style="margin-left:4px;font-size:11.5px;" title="Also show unnamed backcountry/dirt paths and tracks from OpenStreetMap (excludes paved sidewalks &amp; urban walkways)">
+              <input type="checkbox" id="explore-include-unnamed" />
+              Include unnamed dirt trails
             </label>
           </div>
             <div class="chip-bar difficulty-chips" id="explore-diff-chips" role="group" aria-label="Filter by difficulty">

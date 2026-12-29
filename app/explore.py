@@ -242,8 +242,38 @@ _MTB_SCALE_LABELS: dict[str, str] = {
 }
 
 
+_PAVED_SURFACES = {
+    "asphalt",
+    "paved",
+    "concrete",
+    "concrete:plates",
+    "concrete:lanes",
+    "paving_stones",
+    "cobblestone",
+    "sett",
+    "metal",
+    "wood",
+}
+_UNNAMED_DIRT_HIGHWAYS = {"path", "track", "bridleway"}
+_URBAN_FOOTWAYS = {"sidewalk", "crossing", "traffic_island", "link"}
+
+
+def _format_ref_trail_name(ref_raw: str) -> str:
+    ref = ref_raw.strip()
+    if not ref:
+        return ""
+    low = ref.lower()
+    if any(w in low for w in ("trail", "route", "path", "loop", "way", "#")):
+        return ref
+    return f"Trail {ref}"
+
+
 def _parse_osm_trail_elements(
-    elements: list[dict[str, Any]], country: str, state: str
+    elements: list[dict[str, Any]],
+    country: str,
+    state: str,
+    *,
+    include_unnamed: bool = False,
 ) -> list[dict[str, Any]]:
     nodes = {
         int(el["id"]): (float(el["lat"]), float(el["lon"]))
@@ -252,6 +282,7 @@ def _parse_osm_trail_elements(
     }
 
     grouped: dict[str, dict[str, Any]] = {}
+    unnamed_ways: list[dict[str, Any]] = []
     for el in elements:
         if el.get("type") != "way":
             continue
@@ -264,9 +295,48 @@ def _parse_osm_trail_elements(
             continue
         name = (tags.get("name") or "").strip()
         if not name:
-            continue
+            ref = (tags.get("ref") or "").strip()
+            if ref:
+                name = _format_ref_trail_name(ref)
         pts = [nodes[nid] for nid in (el.get("nodes") or []) if nid in nodes]
         if len(pts) < 2:
+            continue
+
+        if not name:
+            if not include_unnamed:
+                continue
+            if hw not in _UNNAMED_DIRT_HIGHWAYS:
+                continue
+            if str(tags.get("footway") or "").strip().lower() in _URBAN_FOOTWAYS:
+                continue
+            surf_low = str(tags.get("surface") or "").strip().lower()
+            if surf_low in _PAVED_SURFACES:
+                continue
+            way_km = sum(
+                haversine_m(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1])
+                for i in range(1, len(pts))
+            ) / 1000.0
+            if way_km < 0.08:
+                continue
+            unnamed_ways.append(
+                {
+                    "way_id": str(el.get("id", "")),
+                    "highway": hw or "path",
+                    "surface": tags.get("surface") or "",
+                    "sac_scale": tags.get("sac_scale") or "",
+                    "foot": tags.get("foot") or "",
+                    "bicycle": tags.get("bicycle") or "",
+                    "mtb_scale": tags.get("mtb:scale") or "",
+                    "horse": tags.get("horse") or "",
+                    "dog": tags.get("dog") or "",
+                    "motor_vehicle": tags.get("motor_vehicle") or "",
+                    "atv": tags.get("atv") or "",
+                    "four_wd": tags.get("4wd_only") or "",
+                    "informal": tags.get("informal") == "yes",
+                    "way_km": way_km,
+                    "segments": [pts],
+                }
+            )
             continue
 
         key = name.lower()
@@ -377,6 +447,51 @@ def _parse_osm_trail_elements(
         )
         if rec:
             records.append(rec)
+
+    for uw in unnamed_ways:
+        wid = uw["way_id"]
+        sid = f"osm_unnamed_{wid}"
+        mi_txt = f"{uw['way_km'] * 0.621371:.2f} mi"
+        base_lbl = (
+            "Unnamed Dirt Track"
+            if uw["highway"] == "track"
+            else "Unnamed Bridleway"
+            if uw["highway"] == "bridleway"
+            else "Unnamed Trail"
+        )
+        uname = f"{base_lbl} ({mi_txt})"
+        acts = []
+        if uw["foot"] != "no":
+            acts.append("Hiking")
+        if uw["bicycle"] in ("yes", "designated") or bool(uw["mtb_scale"]):
+            acts.append("Bike")
+        if uw["horse"] in ("yes", "designated") or uw["highway"] == "bridleway":
+            acts.append("Horse")
+        if uw["dog"] in ("yes", "leashed", "unleashed"):
+            acts.append("Dogs OK")
+        if uw["motor_vehicle"] in ("yes", "designated") or uw["atv"] in ("yes", "designated") or uw["four_wd"] == "yes":
+            acts.append("4WD / OHV")
+        if not acts:
+            acts = ["Hiking"]
+        diff_label = _SAC_LABELS.get(uw["sac_scale"], "")
+        if not diff_label and uw["mtb_scale"]:
+            diff_label = f"MTB S{uw['mtb_scale']}"
+        rec = _build_cache_record(
+            source="osm_unnamed",
+            source_id=sid,
+            source_label="OpenStreetMap (Unnamed)",
+            name=uname,
+            segments=uw["segments"],
+            country=country,
+            state=state,
+            region="OpenStreetMap (Unnamed)",
+            difficulty=diff_label,
+            surface=uw["surface"] or "Dirt / Unpaved",
+            activities=acts,
+            url=f"https://www.openstreetmap.org/way/{wid}",
+        )
+        if rec:
+            records.append(rec)
     return records
 
 
@@ -439,15 +554,19 @@ async def _scan_osm_bbox(
     east: float,
     country: str,
     state: str,
+    *,
+    include_unnamed: bool = False,
 ) -> list[dict[str, Any]]:
     _check_host_cooldown("osm")
     sem = _get_host_semaphore("osm")
     elements: list[dict[str, Any]] | None = None
 
-    # Fast path: Overpass API filters to named trails server-side (1-2s even next to big cities)
+    # Fast path: Overpass API filters to named/ref trails (and optionally unnamed dirt trails) server-side
     try:
         async with sem:
-            elements = await fetch_overpass_trail_elements(south, north, west, east)
+            elements = await fetch_overpass_trail_elements(
+                south, north, west, east, include_unnamed=include_unnamed
+            )
     except httpx.HTTPStatusError as exc:
         code = exc.response.status_code
         if code in (429, 403, 503):
@@ -463,7 +582,10 @@ async def _scan_osm_bbox(
         return []
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(
-        get_worker_pool(), _parse_osm_trail_elements, elements, country, state
+        get_worker_pool(),
+        lambda: _parse_osm_trail_elements(
+            elements, country, state, include_unnamed=include_unnamed
+        ),
     )
 
 
@@ -863,12 +985,26 @@ def _rows_to_geojson(
 
 
 def _build_cached_bundle(
-    south: float, north: float, west: float, east: float, zoom: float | None = None
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+    zoom: float | None = None,
+    *,
+    include_unnamed: bool = False,
 ) -> dict[str, Any]:
     center = _bbox_center(south, north, west, east)
-    discovered_total = count_discovered_in_bbox(south, north, west, east)
+    discovered_total = count_discovered_in_bbox(
+        south, north, west, east, include_unnamed=include_unnamed
+    )
     rows = query_discovered_in_bbox(
-        south, north, west, east, limit=EXPLORE_DISCOVERED_CAP, center=center
+        south,
+        north,
+        west,
+        east,
+        limit=EXPLORE_DISCOVERED_CAP,
+        center=center,
+        include_unnamed=include_unnamed,
     )
     # Scoped already-downloaded check: only the candidate keys, not a
     # whole-library scan per pan.
@@ -897,8 +1033,12 @@ def get_cached_explore_bbox(
     west: float,
     east: float,
     zoom: float | None = None,
+    *,
+    include_unnamed: bool = False,
 ) -> dict[str, Any]:
-    return _cached_bundle(south, north, west, east, zoom=zoom)[1]
+    return _cached_bundle(
+        south, north, west, east, zoom=zoom, include_unnamed=include_unnamed
+    )[1]
 
 
 def get_cached_explore_bbox_bytes(
@@ -907,13 +1047,16 @@ def get_cached_explore_bbox_bytes(
     west: float,
     east: float,
     zoom: float | None = None,
+    include_unnamed: bool = False,
 ) -> bytes:
     """Bundle as pre-serialized JSON bytes for the HTTP endpoint.
 
     Serialization happens once per (bbox, zoom, fingerprint) in the
     worker thread that builds the bundle; repeat pans are a bytes
     lookup, never a multi-MB json.dumps on the event loop."""
-    cache_key, bundle = _cached_bundle(south, north, west, east, zoom=zoom)
+    cache_key, bundle = _cached_bundle(
+        south, north, west, east, zoom=zoom, include_unnamed=include_unnamed
+    )
     if cache_key is None:
         return json.dumps(bundle, separators=(",", ":")).encode("utf-8")
     bytes_key = (cache_key, bool(bundle.get("response_cache")))
@@ -931,6 +1074,8 @@ def _cached_bundle(
     west: float,
     east: float,
     zoom: float | None = None,
+    *,
+    include_unnamed: bool = False,
 ) -> tuple[tuple | None, dict[str, Any]]:
     """Cached discovered + library trails for a viewport, decimated by zoom.
 
@@ -958,12 +1103,16 @@ def _cached_bundle(
         tuple(round(v, 5) for v in (south, north, west, east)),
         _zoom_bucket(zoom),
         fingerprint,
+        bool(include_unnamed),
     )
     if fingerprint:
         cached = _EXPLORE_BUNDLE_CACHE.get(cache_key)
         if cached is not None:
             return cache_key, {**cached, "response_cache": True}
-    bundle = _build_cached_bundle(south, north, west, east, zoom=zoom)
+    extra_kw = {"include_unnamed": True} if include_unnamed else {}
+    bundle = _build_cached_bundle(
+        south, north, west, east, zoom=zoom, **extra_kw
+    )
     if fingerprint:
         _EXPLORE_BUNDLE_CACHE[cache_key] = bundle
         return cache_key, {**bundle, "response_cache": False}
@@ -976,6 +1125,8 @@ def plan_explore_tiles(
     west: float,
     east: float,
     refresh: bool = False,
+    *,
+    include_unnamed: bool = False,
 ) -> dict[str, Any]:
     """
     Snap a viewport to fixed 0.08 deg world-grid tiles (ordered
@@ -1044,16 +1195,21 @@ def plan_explore_tiles(
     if len(raw_tiles) > MAX_PLAN_TILES:
         raw_tiles = raw_tiles[:MAX_PLAN_TILES]
 
+    def _scan_key(tk: str) -> str:
+        return f"{tk}:unnamed" if include_unnamed else tk
+
     fresh = (
         set()
         if refresh
-        else get_fresh_scanned_tiles([t["tile_key"] for t in raw_tiles], ttl_days=TILE_CACHE_TTL_DAYS)
+        else get_fresh_scanned_tiles(
+            [_scan_key(t["tile_key"]) for t in raw_tiles], ttl_days=TILE_CACHE_TTL_DAYS
+        )
     )
 
     tiles: list[dict[str, Any]] = []
     cached_count = 0
     for t in raw_tiles:
-        is_cached = t["tile_key"] in fresh
+        is_cached = _scan_key(t["tile_key"]) in fresh
         if is_cached:
             cached_count += 1
         tiles.append(
@@ -1077,9 +1233,17 @@ def plan_explore_tiles(
 
 
 def _cached_bbox_geojson(
-    south: float, north: float, west: float, east: float, zoom: float | None = None
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+    zoom: float | None = None,
+    include_unnamed: bool = False,
 ) -> dict[str, Any]:
-    bundle = _build_cached_bundle(south, north, west, east, zoom=zoom)
+    extra_kw = {"include_unnamed": True} if include_unnamed else {}
+    bundle = _build_cached_bundle(
+        south, north, west, east, zoom=zoom, **extra_kw
+    )
     gj = bundle["geojson"]
     gj["_discovered_count"] = bundle["discovered_shown"]
     gj["_bundle_meta"] = {
@@ -1101,11 +1265,16 @@ def _persist_records_and_build_geojson(
     tile_key: str | None,
     mark_scanned: bool,
     zoom: float | None = None,
+    include_unnamed: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     newly_cached = upsert_discovered_trails(records)
     if tile_key and mark_scanned:
         mark_tile_scanned(tile_key, south, north, west, east, len(records))
-    gj = _cached_bbox_geojson(south, north, west, east, zoom=zoom)
+        if include_unnamed:
+            mark_tile_scanned(f"{tile_key}:unnamed", south, north, west, east, len(records))
+    gj = _cached_bbox_geojson(
+        south, north, west, east, zoom=zoom, include_unnamed=include_unnamed
+    )
     gj.pop("_discovered_count", None)
     gj.pop("_bundle_meta", None)
     return newly_cached, gj
@@ -1119,6 +1288,7 @@ async def explore_bbox(
     refresh: bool = False,
     tile_key: str | None = None,
     zoom: float | None = None,
+    include_unnamed: bool = False,
 ) -> dict[str, Any]:
     lat_span = abs(north - south)
     lon_span = abs(east - west)
@@ -1127,13 +1297,21 @@ async def explore_bbox(
             "Selected area is too large. Zoom in closer (to roughly a 15–20 km window) before exploring."
         )
 
+    eff_tile_key = f"{tile_key}:unnamed" if (tile_key and include_unnamed) else tile_key
     # Check local SQLite tile/discovery cache first unless user explicitly requested Refresh
     if not refresh:
-        if tile_key:
-            if tile_key in get_fresh_scanned_tiles([tile_key], ttl_days=TILE_CACHE_TTL_DAYS):
+        if eff_tile_key:
+            if eff_tile_key in get_fresh_scanned_tiles([eff_tile_key], ttl_days=TILE_CACHE_TTL_DAYS):
                 loop = asyncio.get_running_loop()
                 gj = await loop.run_in_executor(
-                    get_worker_pool(), _cached_bbox_geojson, south, north, west, east, zoom
+                    get_worker_pool(),
+                    _cached_bbox_geojson,
+                    south,
+                    north,
+                    west,
+                    east,
+                    zoom,
+                    include_unnamed,
                 )
                 gj.pop("_discovered_count", None)
                 gj.pop("_bundle_meta", None)
@@ -1148,7 +1326,14 @@ async def explore_bbox(
         else:
             loop = asyncio.get_running_loop()
             gj = await loop.run_in_executor(
-                get_worker_pool(), _cached_bbox_geojson, south, north, west, east, zoom
+                get_worker_pool(),
+                _cached_bbox_geojson,
+                south,
+                north,
+                west,
+                east,
+                zoom,
+                include_unnamed,
             )
             gj.pop("_bundle_meta", None)
             if gj.pop("_discovered_count", 0):
@@ -1165,7 +1350,9 @@ async def explore_bbox(
     country, state = reverse_geocode_offline(mid_lat, mid_lon)
 
     client = get_async_client()
-    tasks = _build_explore_tasks(client, south, north, west, east, country, state)
+    tasks = _build_explore_tasks(
+        client, south, north, west, east, country, state, include_unnamed=include_unnamed
+    )
     results = await asyncio.gather(*(t[1] for t in tasks), return_exceptions=True)
 
     all_records: list[dict[str, Any]] = []
@@ -1195,6 +1382,7 @@ async def explore_bbox(
         lambda: _persist_records_and_build_geojson(
             all_records, south, north, west, east, tile_key,
             bool(osm_ok and any_succeeded), zoom=zoom,
+            include_unnamed=include_unnamed,
         ),
     )
 
@@ -1607,13 +1795,27 @@ def _build_explore_tasks(
     east: float,
     country: str,
     state: str,
+    *,
+    include_unnamed: bool = False,
 ) -> list[tuple[str, Any]]:
     mid_lat = (south + north) / 2.0
     mid_lon = (west + east) / 2.0
     region = detect_region_from_coords(mid_lat, mid_lon, country, state)
 
     tasks: list[tuple[str, Any]] = [
-        ("OpenStreetMap", _scan_osm_bbox(client, south, north, west, east, country, state)),
+        (
+            "OpenStreetMap",
+            _scan_osm_bbox(
+                client,
+                south,
+                north,
+                west,
+                east,
+                country,
+                state,
+                include_unnamed=include_unnamed,
+            ),
+        ),
         (
             "Waymarked Hiking",
             _scan_waymarked_bbox(
@@ -1858,6 +2060,7 @@ async def stream_explore_bbox(
     refresh: bool = False,
     tile_key: str | None = None,
     zoom: float | None = None,
+    include_unnamed: bool = False,
 ):
     """
     Async generator that streams per-source results for a single Explore tile as each
@@ -1871,11 +2074,19 @@ async def stream_explore_bbox(
             "Selected area is too large. Zoom in closer (to roughly a 15–20 km window) before exploring."
         )
 
-    if not refresh and tile_key:
-        if tile_key in get_fresh_scanned_tiles([tile_key], ttl_days=TILE_CACHE_TTL_DAYS):
+    eff_tile_key = f"{tile_key}:unnamed" if (tile_key and include_unnamed) else tile_key
+    if not refresh and eff_tile_key:
+        if eff_tile_key in get_fresh_scanned_tiles([eff_tile_key], ttl_days=TILE_CACHE_TTL_DAYS):
             loop = asyncio.get_running_loop()
             gj = await loop.run_in_executor(
-                get_worker_pool(), _cached_bbox_geojson, south, north, west, east, zoom
+                get_worker_pool(),
+                _cached_bbox_geojson,
+                south,
+                north,
+                west,
+                east,
+                zoom,
+                include_unnamed,
             )
             gj.pop("_discovered_count", None)
             gj.pop("_bundle_meta", None)
@@ -1896,7 +2107,9 @@ async def stream_explore_bbox(
     country, state = reverse_geocode_offline(mid_lat, mid_lon)
 
     client = get_async_client()
-    raw_tasks = _build_explore_tasks(client, south, north, west, east, country, state)
+    raw_tasks = _build_explore_tasks(
+        client, south, north, west, east, country, state, include_unnamed=include_unnamed
+    )
     labels = [lbl for lbl, _ in raw_tasks]
     total_sources = len(raw_tasks)
 
@@ -1995,6 +2208,8 @@ async def stream_explore_bbox(
 
     if tile_key and osm_ok and any_succeeded:
         mark_tile_scanned(tile_key, south, north, west, east, total_records)
+        if include_unnamed:
+            mark_tile_scanned(f"{tile_key}:unnamed", south, north, west, east, total_records)
 
     yield {
         "event": "done",
