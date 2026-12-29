@@ -458,4 +458,89 @@ def test_macos_ssl_and_osm_unnamed_failure_does_not_poison_tile_cache(monkeypatc
     assert "g8:2:2:unnamed" in fresh_after
 
 
+def test_unnamed_trails_excluded_count_hit_and_glow_ui(monkeypatch, tmp_path) -> None:
+    import app.database as db
+    import app.explore as exp
+
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "unnamed_hint.db")
+    db.init_db()
+    db.upsert_discovered_trails(
+        [
+            {
+                "cache_key": "osm_park::10",
+                "source": "osm_park",
+                "source_id": "10",
+                "source_label": "OpenStreetMap",
+                "name": "Named Ridge Trail",
+                "country": "United States",
+                "state": "Arizona",
+                "region": "OpenStreetMap",
+                "distance_km": 2.4,
+                "route_type": "Trail",
+                "difficulty": "",
+                "surface": "Dirt",
+                "activities": '["Hiking"]',
+                "description": "",
+                "url": "",
+                "min_lat": 33.50,
+                "max_lat": 33.51,
+                "min_lon": -111.90,
+                "max_lon": -111.89,
+                "start_lat": 33.50,
+                "start_lon": -111.90,
+                "geojson": '{"type":"LineString","coordinates":[[-111.90,33.50],[-111.89,33.51]]}',
+            },
+            {
+                "cache_key": "osm_unnamed::20",
+                "source": "osm_unnamed",
+                "source_id": "20",
+                "source_label": "OpenStreetMap (Unnamed)",
+                "name": "Unnamed Trail (0.45 mi)",
+                "country": "United States",
+                "state": "Arizona",
+                "region": "OpenStreetMap (Unnamed)",
+                "distance_km": 0.72,
+                "route_type": "Trail",
+                "difficulty": "",
+                "surface": "Dirt",
+                "activities": '["Hiking"]',
+                "description": "",
+                "url": "",
+                "min_lat": 33.502,
+                "max_lat": 33.505,
+                "min_lon": -111.896,
+                "max_lon": -111.894,
+                "start_lat": 33.502,
+                "start_lon": -111.896,
+                "geojson": '{"type":"LineString","coordinates":[[-111.896,33.502],[-111.894,33.505]]}',
+            },
+        ]
+    )
+
+    bundle_off = exp.get_cached_explore_bbox(33.49, 33.52, -111.91, -111.88, zoom=12, include_unnamed=False)
+    assert bundle_off["excluded_unnamed_count"] == 1
+    assert all(f["properties"]["source"] != "osm_unnamed" for f in bundle_off["geojson"]["features"])
+
+    bundle_on = exp.get_cached_explore_bbox(33.49, 33.52, -111.91, -111.88, zoom=12, include_unnamed=True)
+    assert bundle_on["excluded_unnamed_count"] == 0
+    assert any(f["properties"]["source"] == "osm_unnamed" for f in bundle_on["geojson"]["features"])
+
+    hit = db.find_nearby_unnamed_in_bbox(33.5035, -111.895, radius_m=85.0)
+    assert hit is not None and hit["cache_key"] == "osm_unnamed::20"
+    assert db.find_nearby_unnamed_in_bbox(33.60, -111.80, radius_m=85.0) is None
+
+    # Default remains unchecked; glow, reduced-motion, badge, and click-hint are wired
+    html = (ROOT / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    css = (ROOT / "app" / "static" / "styles.css").read_text(encoding="utf-8")
+    js = (ROOT / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    assert '<input type="checkbox" id="explore-include-unnamed" />' in html
+    assert '<input type="checkbox" id="trip-area-include-unnamed" />' in html
+    assert 'id="explore-unnamed-count"' in html
+    assert 'id="trip-area-unnamed-count"' in html
+    assert ".unnamed-toggle-glow" in css
+    assert "prefers-reduced-motion: reduce" in css
+    assert "_maybeShowExploreUnnamedClickHint" in js
+    assert "UNNAMED_HINT_DISMISS_KEY" in js
+
+
 

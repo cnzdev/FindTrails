@@ -1138,6 +1138,79 @@ def count_discovered_in_bbox(
         return int(row["cnt"])
 
 
+def count_unnamed_in_bbox(
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+) -> int:
+    """Fast indexed count of cached `osm_unnamed` trails in a bbox."""
+    clause, params = _bbox_clause((south, north, west, east))
+    with get_db() as conn:
+        row = conn.execute(
+            f"SELECT COUNT(*) AS cnt FROM discovered_cache "
+            f"WHERE ({clause}) AND source = 'osm_unnamed'",
+            params,
+        ).fetchone()
+        return int(row["cnt"])
+
+
+def find_nearby_unnamed_in_bbox(
+    lat: float,
+    lon: float,
+    radius_m: float = 85.0,
+) -> dict[str, Any] | None:
+    """Return the nearest cached `osm_unnamed` trail within `radius_m` of (lat, lon)."""
+    import math
+
+    pad_lat = max(0.0008, (radius_m / 111132.0) * 1.6)
+    cos_lat = max(0.15, math.cos(math.radians(lat)))
+    pad_lon = max(0.0008, (radius_m / (111320.0 * cos_lat)) * 1.6)
+    clause, params = _bbox_clause((lat - pad_lat, lat + pad_lat, lon - pad_lon, lon + pad_lon))
+    with get_db() as conn:
+        rows = conn.execute(
+            f"SELECT cache_key, name, distance_km, geojson FROM discovered_cache "
+            f"WHERE ({clause}) AND source = 'osm_unnamed' LIMIT 40",
+            params,
+        ).fetchall()
+    if not rows:
+        return None
+    kx = 111320.0 * cos_lat
+    ky = 111132.0
+    px, py = lon * kx, lat * ky
+    best: dict[str, Any] | None = None
+    best_d = float(radius_m)
+    for r in rows:
+        try:
+            gj = json.loads(r["geojson"])
+        except Exception:
+            continue
+        gtype = gj.get("type")
+        lines = (
+            [gj.get("coordinates") or []]
+            if gtype == "LineString"
+            else (gj.get("coordinates") or [] if gtype == "MultiLineString" else [])
+        )
+        for line in lines:
+            for i in range(len(line) - 1):
+                a, b = line[i], line[i + 1]
+                ax, ay = float(a[0]) * kx, float(a[1]) * ky
+                bx, by = float(b[0]) * kx, float(b[1]) * ky
+                dx, dy = bx - ax, by - ay
+                len2 = dx * dx + dy * dy
+                t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / len2)) if len2 > 0 else 0.0
+                d = math.hypot(ax + t * dx - px, ay + t * dy - py)
+                if d <= best_d:
+                    best_d = d
+                    best = {
+                        "cache_key": r["cache_key"],
+                        "name": r["name"],
+                        "distance_km": float(r["distance_km"] or 0.0),
+                        "distance_m": round(d, 1),
+                    }
+    return best
+
+
 def get_existing_source_keys_for(cache_keys: Any) -> set[str]:
     """Subset of ``cache_keys`` (``source::source_id``) already in the library.
 

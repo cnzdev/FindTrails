@@ -2932,6 +2932,18 @@ async def api_explore_cached(
     return Response(content=body, media_type="application/json")
 
 
+@app.get("/api/explore/unnamed-hit")
+def api_explore_unnamed_hit(
+    lat: float = Query(...),
+    lon: float = Query(...),
+    radius_m: float = Query(default=85.0, ge=10.0, le=300.0),
+) -> dict[str, Any]:
+    """Check whether (lat, lon) is on/near an excluded cached unnamed OSM trail."""
+    from app.database import find_nearby_unnamed_in_bbox
+
+    return {"hit": find_nearby_unnamed_in_bbox(lat, lon, radius_m=radius_m)}
+
+
 @app.get("/api/explore/clusters")
 def api_explore_clusters(
     south: float | None = Query(default=None),

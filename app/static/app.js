@@ -5611,6 +5611,105 @@ function _exploreIncludeUnnamed() {
   return Boolean(document.getElementById("explore-include-unnamed")?.checked);
 }
 
+const UNNAMED_HINT_DISMISS_KEY = "findtrails.unnamedHintDismissed";
+let _exploreExcludedUnnamedCount = 0;
+let _tripExcludedUnnamedCount = 0;
+let _exploreUnnamedHintPopup = null;
+
+function _isUnnamedHintDismissed() {
+  try {
+    return localStorage.getItem(UNNAMED_HINT_DISMISS_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function _dismissUnnamedHint() {
+  try {
+    localStorage.setItem(UNNAMED_HINT_DISMISS_KEY, "1");
+  } catch {}
+  if (_exploreUnnamedHintPopup) {
+    try { _exploreUnnamedHintPopup.remove(); } catch {}
+    _exploreUnnamedHintPopup = null;
+  }
+  _syncUnnamedToggleGlow("explore");
+  _syncUnnamedToggleGlow("trip");
+}
+
+function _syncUnnamedToggleGlow(surface, { forceGlow = false } = {}) {
+  const isExplore = surface === "explore";
+  const chk = document.getElementById(isExplore ? "explore-include-unnamed" : "trip-area-include-unnamed");
+  const lbl = document.getElementById(isExplore ? "explore-include-unnamed-label" : "trip-area-include-unnamed-label");
+  const badge = document.getElementById(isExplore ? "explore-unnamed-count" : "trip-area-unnamed-count");
+  if (!chk || !lbl) return;
+  const enabled = Boolean(chk.checked);
+  const excludedCount = isExplore ? _exploreExcludedUnnamedCount : _tripExcludedUnnamedCount;
+  const visibleCount = isExplore
+    ? getVisibleExploreFeatures().length
+    : (typeof tripsState !== "undefined" ? (tripsState.areaCandidates || []).length : 0);
+
+  if (badge) {
+    if (!enabled && excludedCount > 0) {
+      badge.textContent = `${excludedCount} nearby`;
+      badge.classList.remove("hidden");
+    } else {
+      badge.textContent = "";
+      badge.classList.add("hidden");
+    }
+  }
+
+  const dismissed = _isUnnamedHintDismissed();
+  const shouldGlow = !enabled && !dismissed && (
+    forceGlow ||
+    excludedCount >= 3 ||
+    (excludedCount >= 1 && visibleCount <= 2)
+  );
+  lbl.classList.toggle("unnamed-toggle-glow", shouldGlow);
+}
+
+function _enableExploreUnnamedFromHint() {
+  const chk = document.getElementById("explore-include-unnamed");
+  if (_exploreUnnamedHintPopup) {
+    try { _exploreUnnamedHintPopup.remove(); } catch {}
+    _exploreUnnamedHintPopup = null;
+  }
+  if (chk && !chk.checked) {
+    chk.checked = true;
+    chk.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+}
+
+async function _maybeShowExploreUnnamedClickHint(lngLat) {
+  if (!exploreMap || !exploreMapLoaded || _exploreIncludeUnnamed()) return;
+  try {
+    const res = await api(
+      `/api/explore/unnamed-hit?lat=${Number(lngLat.lat).toFixed(6)}&lon=${Number(lngLat.lng).toFixed(6)}&radius_m=85`
+    );
+    const hit = res && res.hit;
+    if (!hit || _exploreIncludeUnnamed()) return;
+    _exploreExcludedUnnamedCount = Math.max(_exploreExcludedUnnamedCount, 1);
+    _syncUnnamedToggleGlow("explore", { forceGlow: true });
+    if (_exploreUnnamedHintPopup) {
+      try { _exploreUnnamedHintPopup.remove(); } catch {}
+    }
+    const popEl = document.createElement("div");
+    popEl.innerHTML = `
+      <div class="popup-title" style="font-size:12.5px;margin-bottom:4px;">Unnamed OSM path (${escapeHtml(hit.name || "Unnamed Trail")})</div>
+      <div class="muted small" style="margin-bottom:8px;">This path is unnamed — enable <b>Include unnamed dirt trails</b> to view and select it.</div>
+      <div class="popup-actions" style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="btn btn-sm btn-primary" type="button" data-unnamed-hint-action="enable">Enable unnamed trails</button>
+        <button class="btn btn-sm btn-ghost" type="button" data-unnamed-hint-action="dismiss">Dismiss</button>
+      </div>
+    `;
+    popEl.querySelector('[data-unnamed-hint-action="enable"]')?.addEventListener("click", _enableExploreUnnamedFromHint);
+    popEl.querySelector('[data-unnamed-hint-action="dismiss"]')?.addEventListener("click", _dismissUnnamedHint);
+    _exploreUnnamedHintPopup = new maplibregl.Popup({ maxWidth: "300px" })
+      .setLngLat(lngLat)
+      .setDOMContent(popEl)
+      .addTo(exploreMap);
+  } catch {}
+}
+
 function getVisibleExploreFeatures() {
   const hideSaved = document.getElementById("explore-hide-saved").checked;
   const includeUnnamed = _exploreIncludeUnnamed();
@@ -6617,6 +6716,8 @@ async function loadCachedInExploreView() {
       document.getElementById("explore-status-badge").textContent =
         `${truncNote} — click Refresh for live server scan`;
     }
+    _exploreExcludedUnnamedCount = Number(res.excluded_unnamed_count || 0);
+    _syncUnnamedToggleGlow("explore");
   } catch {}
 }
 
@@ -6849,8 +6950,10 @@ async function runExploreScan(refresh = false) {
         if (res.truncated) {
           truncationNote = ` • showing ${res.count} of ${res.total} cached — zoom in for the rest`;
         }
+        _exploreExcludedUnnamedCount = Number(res.excluded_unnamed_count || 0);
         exploreFeatures = [...mergedByKey.values()];
         renderExploreLayer();
+        _syncUnnamedToggleGlow("explore");
       })
       .catch(() => {});
     const plan = await api(`/api/explore/plan?${bboxQs}&refresh=${refresh}&include_unnamed=${incUnnamed}`, { signal });
@@ -7775,6 +7878,9 @@ function ensureExploreMap() {
         }
         closeExploreElevationDrawer();
         renderExploreLayer();
+      } else if (!_exploreIncludeUnnamed()) {
+        // Non-silent dead click on an excluded unnamed OSM path: explain + one-click enable
+        _maybeShowExploreUnnamedClickHint(e.lngLat);
       }
     });
 
@@ -7826,7 +7932,15 @@ document.getElementById("explore-hide-saved").addEventListener("change", () => {
 });
 document.getElementById("explore-include-unnamed")?.addEventListener("change", () => {
   scheduleSaveUiState();
+  if (_exploreIncludeUnnamed()) {
+    _exploreExcludedUnnamedCount = 0;
+    if (_exploreUnnamedHintPopup) {
+      try { _exploreUnnamedHintPopup.remove(); } catch {}
+      _exploreUnnamedHintPopup = null;
+    }
+  }
   renderExploreLayer();
+  _syncUnnamedToggleGlow("explore");
   if (_exploreIncludeUnnamed()) {
     const info = exploreBboxInfo();
     if (info && info.ok) {
@@ -20104,6 +20218,8 @@ async function loadTripAreaCandidates(fitIfEmpty = false) {
     const res = await api(`/api/trips/${trip.id}/area-candidates?include_unnamed=${incUnnamed}`);
     if (tripsState.current?.id !== trip.id) return;
     tripsState.areaCandidates = res.candidates || [];
+    _tripExcludedUnnamedCount = Number(res.excluded_unnamed_count || 0);
+    _syncUnnamedToggleGlow("trip");
     if (res.area_bbox && !trip.area_bbox) {
       trip.area_bbox = res.area_bbox;
     }

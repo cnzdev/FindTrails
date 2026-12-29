@@ -29,6 +29,7 @@ from app.connector import (CONNECTOR_PROFILES, PROFILE_ORDER, ConnectorRules,
                            search_corridor_bounds, suggest_trail_reversals)
 from app.database import (
     _parse_activities,
+    count_unnamed_in_bbox,
     get_db,
     get_discovered_trail_by_key,
     get_existing_source_keys_for,
@@ -1230,6 +1231,7 @@ def get_trip_area_candidates(
         "inferred_bbox": inferred,
         "area_bbox": bbox,
         "area_label": trip.get("area_label") or "",
+        "excluded_unnamed_count": 0 if include_unnamed else count_unnamed_in_bbox(s, n, w, e),
         "candidates": candidates,
     }
 

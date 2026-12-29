@@ -13,6 +13,7 @@ from app.bounded_cache import BoundedTTLCache
 from app.database import (
     count_discovered_in_bbox,
     count_trails_in_bbox,
+    count_unnamed_in_bbox,
     explore_data_fingerprint,
     get_existing_source_keys_for,
     get_fresh_scanned_tiles,
@@ -1011,6 +1012,9 @@ def _build_cached_bundle(
     discovered_total = count_discovered_in_bbox(
         south, north, west, east, include_unnamed=include_unnamed
     )
+    excluded_unnamed_count = (
+        0 if include_unnamed else count_unnamed_in_bbox(south, north, west, east)
+    )
     rows = query_discovered_in_bbox(
         south,
         north,
@@ -1033,6 +1037,7 @@ def _build_cached_bundle(
         "total": total,
         "discovered_shown": len(rows),
         "discovered_total": discovered_total,
+        "excluded_unnamed_count": excluded_unnamed_count,
         "library_shown": library_shown,
         "library_total": library_total,
         "truncated": total > shown,
