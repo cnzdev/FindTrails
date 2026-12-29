@@ -355,7 +355,11 @@ def test_frontend_wiring_and_standalone_pyinstaller_safety() -> None:
     assert ".trip-inline-banner.banner-attention" in css
     assert ".trip-connector-leg.leg-placeholder" in css
     assert ".trip-card-updated" in css
+    assert ".trip-card-actions" in css
     assert "function _fmtTripModifiedCompact(" in js
+    assert 'data-trip-action="delete-trip-card"' in js
+    # Never pass e.currentTarget to _setBtnBusy after an await (DOM resets it to null)
+    assert "_setBtnBusy(e.currentTarget, false)" not in js
     assert 'id: "ed-lines-connector"' in js
     assert 'id: "trip-lines-selected"' in js
     assert 'id: "trip-placeholders-layer"' in js

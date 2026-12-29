@@ -15423,11 +15423,17 @@ function renderTripsList() {
     <article class="card trip-card ${trip.archived ? "archived" : ""}" data-trip-id="${tid}" tabindex="0" role="button" aria-label="Open trip ${escapeHtml(trip.name)}">
       <div class="trip-card-head">
         <div class="trip-card-title">🧳 ${escapeHtml(trip.name)}${trip.archived ? ' <span class="mini-tag">Archived</span>' : ""}${liveBadge}</div>
-        <button class="btn btn-sm trip-card-share-btn" type="button"
-          data-trip-action="share-trip" data-id="${tid}"
-          aria-haspopup="menu" aria-expanded="false"
-          ${hasTrails ? "" : "disabled"}
-          title="${escapeHtml(shareTitle)}">Share</button>
+        <div class="trip-card-actions">
+          <button class="btn btn-sm trip-card-share-btn" type="button"
+            data-trip-action="share-trip" data-id="${tid}"
+            aria-haspopup="menu" aria-expanded="false"
+            ${hasTrails ? "" : "disabled"}
+            title="${escapeHtml(shareTitle)}">Share</button>
+          <button class="btn btn-sm btn-ghost btn-danger-ghost btn-icon-trash trip-card-delete-btn" type="button"
+            data-trip-action="delete-trip-card" data-id="${tid}"
+            aria-label="Delete trip ${escapeHtml(trip.name)}"
+            title="Delete trip (trails stay in My Trails)">${TRASH_ICON_SVG}</button>
+        </div>
       </div>
       <div class="muted small">📅 ${escapeHtml(_tripDateLabel(trip))}${trip.area_label ? ` • 📍 ${escapeHtml(trip.area_label)}` : ""}</div>
       <div class="trip-card-stats">
@@ -19623,18 +19629,20 @@ document.getElementById("btn-trip-export")?.addEventListener("click", exportTrip
 document.getElementById("btn-trip-edit")?.addEventListener("click", () => openTripForm(tripsState.current));
 document.getElementById("btn-trip-duplicate")?.addEventListener("click", async (e) => {
   const trip = tripsState.current;
-  if (!trip || !_setBtnBusy(e.currentTarget, true, "Duplicating…")) return;
+  const btn = e.currentTarget;
+  if (!trip || !_setBtnBusy(btn, true, "Duplicating…")) return;
   try {
     const data = await api(`/api/trips/${trip.id}/duplicate`, { method: "POST" });
     toast(`Duplicated as "${data.trip.name}"`);
     await openTrip(data.trip.id);
     loadTripMemberships();
   } catch (err) { toast(err.message, "err"); }
-  finally { _setBtnBusy(e.currentTarget, false); }
+  finally { _setBtnBusy(btn, false); }
 });
 document.getElementById("btn-trip-archive")?.addEventListener("click", async (e) => {
   const trip = tripsState.current;
-  if (!trip || !_setBtnBusy(e.currentTarget, true, trip.archived ? "Unarchiving…" : "Archiving…")) return;
+  const btn = e.currentTarget;
+  if (!trip || !_setBtnBusy(btn, true, trip.archived ? "Unarchiving…" : "Archiving…")) return;
   try {
     await api(`/api/trips/${trip.id}`, {
       method: "PATCH",
@@ -19645,20 +19653,21 @@ document.getElementById("btn-trip-archive")?.addEventListener("click", async (e)
     loadTripMemberships();
     closeTripDetail();
   } catch (err) { toast(err.message, "err"); }
-  finally { _setBtnBusy(e.currentTarget, false); }
+  finally { _setBtnBusy(btn, false); }
 });
 document.getElementById("btn-trip-delete")?.addEventListener("click", async (e) => {
   const trip = tripsState.current;
+  const btn = e.currentTarget;
   if (!trip) return;
   if (!confirm(`Delete trip "${trip.name}"? The trails stay in My Trails — only the trip is removed.`)) return;
-  if (!_setBtnBusy(e.currentTarget, true, "Deleting…")) return;
+  if (!_setBtnBusy(btn, true, "Deleting…")) return;
   try {
     await api(`/api/trips/${trip.id}`, { method: "DELETE" });
     toast(`Trip "${trip.name}" deleted`);
     loadTripMemberships();
     closeTripDetail();
   } catch (err) { toast(err.message, "err"); }
-  finally { _setBtnBusy(e.currentTarget, false); }
+  finally { _setBtnBusy(btn, false); }
 });
 document.getElementById("btn-close-trip-edit")?.addEventListener("click", () =>
   document.getElementById("trip-edit-modal").classList.add("hidden"));
@@ -19761,6 +19770,28 @@ document.addEventListener("click", (e) => {
     const trip = tripsState.trips.find((t) => Number(t.id) === id)
       || (Number(tripsState.current?.id) === id ? tripsState.current : null);
     if (trip) openShareMenu(el, _tripShareDescriptor(trip));
+  } else if (action === "delete-trip-card") {
+    const trip = tripsState.trips.find((t) => Number(t.id) === id);
+    if (!trip) return;
+    if (!confirm(`Delete trip "${trip.name}"? The trails stay in My Trails — only the trip is removed.`)) return;
+    const btn = el;
+    if (!_setBtnBusy(btn, true, "")) return;
+    (async () => {
+      try {
+        await api(`/api/trips/${trip.id}`, { method: "DELETE" });
+        toast(`Trip "${trip.name}" deleted`);
+        if (Number(tripsState.current?.id) === Number(trip.id)) {
+          closeTripDetail();
+        } else {
+          loadTrips();
+        }
+        loadTripMemberships();
+      } catch (err) {
+        toast(err.message, "err");
+      } finally {
+        _setBtnBusy(btn, false);
+      }
+    })();
   } else if (action === "create-from-pending-area") {
     const pa = tripsState.pendingAreaAttach;
     tripsState.pendingAreaAttach = null;
