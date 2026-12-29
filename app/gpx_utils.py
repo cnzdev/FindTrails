@@ -367,21 +367,37 @@ def parse_gpx_bytes(
     )
 
 
-def detect_trail_activity(
+def _is_implausibly_steep_for_bike(grades: list[float] | None) -> bool:
+    """True when sustained steep grades (e.g. scrambling hikes like Flatiron)
+    make an 8 mph bike ride assumption implausible."""
+    if not grades:
+        return False
+    abs_g = [abs(float(g)) for g in grades if g is not None]
+    if not abs_g:
+        return False
+    avg_g = sum(abs_g) / len(abs_g)
+    max_g = max(abs_g)
+    steep_frac = sum(1 for g in abs_g if g >= 18.0) / len(abs_g)
+    return (avg_g >= 15.0 and max_g >= 28.0) or (avg_g >= 13.0 and steep_frac >= 0.28)
+
+
+def detect_trail_activity_with_reason(
     trail_name: str = "",
     source: str = "",
     notes: str = "",
     gpx_type: str = "",
-    activities: str = "",
-) -> str:
-    """Infer primary activity ('hike', 'bike', 'horse', 'ohv', 'ski') from metadata."""
+    activities: Any = "",
+    grades: list[float] | None = None,
+) -> tuple[str, str]:
+    """Infer primary activity ('hike', 'bike', 'horse', 'ohv', 'ski') and a short
+    human-readable basis reason for duration tooltips."""
     def _norm_act(tok: str) -> str | None:
         t = tok.strip().lower()
-        if not t:
+        if not t or "dog" in t or "pet" in t:
             return None
-        if any(w in t for w in ("ski", "snow", "piste")):
+        if any(w in t for w in ("ski", "snow", "piste", "nordic")):
             return "ski"
-        if any(w in t for w in ("4wd", "4x4", "ohv", "atv", "motor")):
+        if any(w in t for w in ("4wd", "4x4", "ohv", "atv", "motor", "jeep")):
             return "ohv"
         if any(w in t for w in ("mtb", "bike", "cycl")):
             return "bike"
@@ -391,9 +407,13 @@ def detect_trail_activity(
             return "hike"
         return None
 
+    steep_hike = _is_implausibly_steep_for_bike(grades)
+
     raw_act = str(activities or "").strip()
     tokens: list[str] = []
-    if raw_act.startswith("["):
+    if isinstance(activities, (list, tuple, set)):
+        tokens = [str(x) for x in activities]
+    elif raw_act.startswith("["):
         try:
             parsed_acts = json.loads(raw_act)
             if isinstance(parsed_acts, list):
@@ -406,21 +426,58 @@ def detect_trail_activity(
     act_norm = {a for a in (_norm_act(tok) for tok in tokens) if a}
     if act_norm:
         if len(act_norm) == 1:
-            return next(iter(act_norm))
+            return next(iter(act_norm)), "trail activity metadata"
         # Multiple traversal methods (e.g. Hike + Ski, Hike + Bike, Bike + Horse):
         # always default to hiking for the elevation duration estimate.
-        return "hike"
+        return "hike", "multi-use trail (defaulted to hike)"
 
-    blob = f"{gpx_type} {trail_name} {source} {notes}".lower()
-    if any(w in blob for w in ("4wd", "4x4", "jeep", "ohv", "atv", "off-road", "offroad", "motor")):
-        return "ohv"
-    if any(w in blob for w in ("mtb", "mountain bike", "bike", "biking", "cycling", "cycle", "ridewithgps", "tf:", "trailforks")):
-        return "bike"
-    if any(w in blob for w in ("ski", "piste", "snowshoe", "nordic", "snowmobile", "backcountry ski")):
-        return "ski"
-    if any(w in blob for w in ("horse", "equestrian", "bridle", "saddle")):
-        return "horse"
-    return "hike"
+    gpx_act = _norm_act(str(gpx_type or ""))
+    if gpx_act:
+        return gpx_act, "GPX track type"
+
+    name_notes = f"{trail_name} {notes}".lower()
+    src_low = str(source or "").lower()
+
+    if any(w in name_notes or w in src_low for w in ("4wd", "4x4", "jeep", "ohv", "atv", "off-road", "offroad", "motor")):
+        return "ohv", "trail name/source"
+    if any(w in name_notes for w in ("mtb", "mountain bike", "bike", "biking", "cycling", "cycle")):
+        return "bike", "trail name/notes"
+    if any(w in name_notes or w in src_low for w in ("ski", "piste", "snowshoe", "nordic", "snowmobile", "backcountry ski")):
+        return "ski", "trail name/source"
+    if any(w in name_notes or w in src_low for w in ("horse", "equestrian", "bridle", "saddle")):
+        return "horse", "trail name/source"
+
+    # Explicit bike-only sources (e.g. Waymarked MTB, Trailforks) still classify as bike
+    # unless the trail's sustained grade profile is implausibly steep for cycling.
+    # General route sites like RideWithGPS host many hikes and default to hike when untagged.
+    if any(w in src_low for w in ("waymarked_mtb", "mtb", "tf:", "trailforks")):
+        if steep_hike:
+            return "hike", "steep grade profile"
+        return "bike", "bike trail source"
+
+    if steep_hike:
+        return "hike", "steep grade profile"
+    return "hike", "default hike pace"
+
+
+def detect_trail_activity(
+    trail_name: str = "",
+    source: str = "",
+    notes: str = "",
+    gpx_type: str = "",
+    activities: Any = "",
+    grades: list[float] | None = None,
+) -> str:
+    """Infer primary activity ('hike', 'bike', 'horse', 'ohv', 'ski') from metadata."""
+    act, _ = detect_trail_activity_with_reason(
+        trail_name=trail_name,
+        source=source,
+        notes=notes,
+        gpx_type=gpx_type,
+        activities=activities,
+        grades=grades,
+    )
+    return act
 
 
 # Industry-standard pace defaults (hike = Naismith's Rule). These mirror
@@ -710,12 +767,13 @@ def extract_elevation_profile(
             }
         )
 
-    activity = detect_trail_activity(
+    activity, activity_reason = detect_trail_activity_with_reason(
         trail_name=trail_name,
         source=source,
         notes=notes,
         gpx_type=gpx_type,
         activities=activities,
+        grades=grades,
     )
     est = estimate_activity_detail(cum_km, gain_m, activity=activity, settings=settings)
     est_min = est["minutes"]
@@ -800,6 +858,7 @@ def extract_elevation_profile(
         "elevation_loss_m": round(loss_m, 1),
         "est_hike_min": est_min,
         "est_activity": activity,
+        "est_activity_reason": activity_reason,
         "est_flat_mph": est["flat_mph"],
         "est_climb_ft_per_hr": est["climb_ft_per_hr"],
         "est_basis": est["basis"],

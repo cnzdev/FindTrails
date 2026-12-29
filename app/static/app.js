@@ -1217,7 +1217,8 @@ function _estBasisTitle(prof) {
     ? ` + ${Number(prof.est_climb_ft_per_hr).toLocaleString()} ft/hr climb` : "";
   const basis = prof.est_basis === "standard"
     ? "standard pace (Naismith's Rule for hiking)" : "your pace settings";
-  return `Estimated moving time: ${prof.est_flat_mph} mph flat${climb} (${basis}). Adjust in Settings → Estimated Trail Time Paces.`;
+  const why = prof.est_activity_reason ? `; ${prof.est_activity_reason}` : "";
+  return `Estimated moving time: ${prof.est_flat_mph} mph flat${climb} (${basis}${why}). Adjust in Settings → Estimated Trail Time Paces.`;
 }
 function _estSpanHtml(prof) {
   return `<span style="color:#7dd3fc;font-weight:600;" title="${escapeHtml(_estBasisTitle(prof))}">⏱ ${escapeHtml(fmtDuration(prof.est_hike_min, prof.est_activity))}</span>`;

@@ -814,7 +814,21 @@ input:focus, select:focus {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
+  flex-wrap: wrap;
   gap: 10px;
+}
+
+.modal-header > div:first-child {
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.modal-header .queue-actions {
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+  gap: 6px;
 }
 
 .modal-header h3 {
@@ -1103,6 +1117,7 @@ input:focus, select:focus {
 
 .btn-group {
   display: inline-flex;
+  flex-shrink: 0;
   background: rgba(15, 20, 25, 0.88);
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -1116,6 +1131,8 @@ input:focus, select:focus {
   border: 1px solid var(--border);
   padding: 6px 11px;
   font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   border-radius: 6px;
 }

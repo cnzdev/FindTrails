@@ -117,6 +117,54 @@ def test_profile_payload_carries_estimate_basis(tmp_path):
     assert prof["est_basis"] == "standard"
 
 
+def test_activity_defaults_to_hike_and_infers_steepness():
+    from app.gpx_utils import detect_trail_activity_with_reason
+
+    # 1) Unknown/general source like RideWithGPS without bike metadata defaults to hike
+    act, reason = detect_trail_activity_with_reason(
+        trail_name="Flatiron via Siphon Draw from Park",
+        source="ridewithgps",
+        grades=[26.8, 32.0, 60.0, 24.5],
+    )
+    assert act == "hike"
+    assert "steep" in reason
+
+    act_flat, reason_flat = detect_trail_activity_with_reason(
+        trail_name="Desert Nature Loop",
+        source="ridewithgps",
+        grades=[2.0, 3.0, 4.0],
+    )
+    assert act_flat == "hike"
+    assert "default" in reason_flat
+
+    # 2) Steep profile overrides bike-only source hint when GPX/name has no bike tag
+    act_steep_src, _ = detect_trail_activity_with_reason(
+        trail_name="Siphon Draw Scramble",
+        source="trailforks",
+        grades=[22.0, 35.0, 45.0, 28.0],
+    )
+    assert act_steep_src == "hike"
+
+    # 3) Explicit bike metadata, GPX type, or bike trail name still classifies as bike
+    assert detect_trail_activity_with_reason(
+        trail_name="Flatiron MTB", source="ridewithgps"
+    )[0] == "bike"
+    assert detect_trail_activity_with_reason(
+        trail_name="Desert Loop", source="ridewithgps", activities=["Bike"]
+    )[0] == "bike"
+    assert detect_trail_activity_with_reason(
+        trail_name="Desert Loop", source="file", gpx_type="cycling"
+    )[0] == "bike"
+    assert detect_trail_activity_with_reason(
+        trail_name="Flow Singletrack", source="waymarked_mtb", grades=[5.0, 7.0]
+    )[0] == "bike"
+
+    # 4) Basemap toggle buttons never clip/shrink in narrow modal headers
+    css = (ROOT / "app" / "static" / "styles.css").read_text(encoding="utf-8")
+    assert ".modal-header .queue-actions" in css
+    assert "white-space: nowrap;" in css
+
+
 def test_trip_estimates_per_trail_and_total(tmp_path, monkeypatch):
     monkeypatch.setattr(database, "DB_PATH", tmp_path / "library.db")
     monkeypatch.setattr(database, "DATA_DIR", tmp_path)
