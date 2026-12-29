@@ -1,6 +1,6 @@
 ; Inno Setup Script for FindTrails Windows Installer
 #define MyAppName "FindTrails"
-#define MyAppVersion "1.0.53"
+#define MyAppVersion "1.0.54"
 #define MyAppPublisher "FindTrails Contributors"
 #define MyAppURL "https://github.com/craighaymond/FindTrails"
 #define MyAppExeName "FindTrails.exe"

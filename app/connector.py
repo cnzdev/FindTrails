@@ -2026,18 +2026,29 @@ def solve_connector_on_data(
     direct_m = haversine_m(s_lat, s_lon, e_lat, e_lon)
     cap_m = rules.max_distance_miles * MILES_TO_M
     if direct_m <= 30.0:
-        e0 = round(dem_sampler(s_lat, s_lon) or 0.0, 1) if dem_sampler else 0.0
-        e1 = round(dem_sampler(e_lat, e_lon) or e0, 1) if dem_sampler else e0
-        coords = [[round(s_lon, 6), round(s_lat, 6), e0]]
-        if direct_m >= 1.0 or (s_lat != e_lat or s_lon != e_lon):
-            coords.append([round(e_lon, 6), round(e_lat, 6), e1])
+        e0_raw = dem_sampler(s_lat, s_lon) if dem_sampler else None
+        e1_raw = dem_sampler(e_lat, e_lon) if dem_sampler else e0_raw
+        if e0_raw is not None:
+            e0 = round(float(e0_raw), 1)
+            e1 = round(float(e1_raw), 1) if e1_raw is not None else e0
+            coords = [[round(s_lon, 6), round(s_lat, 6), e0]]
+            if direct_m >= 1.0 or (s_lat != e_lat or s_lon != e_lon):
+                coords.append([round(e_lon, 6), round(e_lat, 6), e1])
+            else:
+                coords.append(list(coords[0]))
+            gain = max(0.0, e1 - e0); loss = max(0.0, e0 - e1)
+            grade = round((abs(e1 - e0) / direct_m * 100.0) if direct_m > 1.0 else 0.0, 1)
         else:
-            coords.append(list(coords[0]))
-        gain = max(0.0, e1 - e0); loss = max(0.0, e0 - e1)
+            coords = [[round(s_lon, 6), round(s_lat, 6)]]
+            if direct_m >= 1.0 or (s_lat != e_lat or s_lon != e_lon):
+                coords.append([round(e_lon, 6), round(e_lat, 6)])
+            else:
+                coords.append(list(coords[0]))
+            gain = 0.0; loss = 0.0; grade = 0.0
         return ConnectorResult(
             status="ok", coordinates=coords, distance_km=round(direct_m / 1000.0, 3),
             elevation_gain_m=round(gain, 1), elevation_loss_m=round(loss, 1),
-            max_grade_pct=round((abs(e1 - e0) / direct_m * 100.0) if direct_m > 1.0 else 0.0, 1),
+            max_grade_pct=grade,
             on_network_pct=100.0, summary="Direct trailhead junction (< 30 m gap)",
             warnings=warnings)
     if direct_m > cap_m:

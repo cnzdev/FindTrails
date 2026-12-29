@@ -2551,6 +2551,14 @@ def build_trip_combined_gpx_bytes(
                 for cpt in ccoords:
                     if isinstance(cpt, (list, tuple)) and len(cpt) >= 2:
                         cele = float(cpt[2]) if len(cpt) >= 3 and cpt[2] is not None else None
+                        # Avoid fake 0.0 m sea-level elevation on direct-junction stubs
+                        if (
+                            cele is not None
+                            and cele == 0.0
+                            and p_end.elevation is not None
+                            and abs(float(p_end.elevation)) > 20.0
+                        ):
+                            cele = float(p_end.elevation)
                         cpts.append(
                             gpxpy.gpx.GPXTrackPoint(
                                 latitude=float(cpt[1]),
@@ -2558,7 +2566,15 @@ def build_trip_combined_gpx_bytes(
                                 elevation=cele,
                             )
                         )
-                if len(cpts) >= 2:
+                # Skip degenerate <=1 m direct-junction stubs (adjacent trails already touch)
+                conn_span_m = (
+                    haversine_m(
+                        cpts[0].latitude, cpts[0].longitude, cpts[-1].latitude, cpts[-1].longitude
+                    )
+                    if len(cpts) >= 2
+                    else 0.0
+                )
+                if len(cpts) >= 2 and (len(cpts) > 2 or conn_span_m > 1.0):
                     if single_segment:
                         _append_joined_points(merged_single_pts, cpts)
                     else:

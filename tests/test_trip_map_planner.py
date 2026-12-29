@@ -76,6 +76,12 @@ def test_library_sidebar_groups_moveable_popups_and_local_server_badge():
     assert 'renderLibSection("trips", "My Trips"' in JS
     assert 'renderLibSection("library", "My Trails"' in JS
     assert "data-lib-section-toggle" in JS
+    # Only actual saved Trip plans (source === "planned_trip") belong under My Trips,
+    # not individual component trail segments merely referenced by a trip.
+    fn_start = JS.index("function _isLibraryTripTrail(")
+    fn_body = JS[fn_start : JS.index("function _renderLibraryTrailItemHtml(", fn_start)]
+    assert "memberships" not in fn_body
+    assert '=== "planned_trip"' in fn_body
     assert ".lib-list-section" in CSS
 
     # 3) Moveable map popups across all maps
@@ -221,3 +227,74 @@ console.log(JSON.stringify({
         assert 0.0 <= p["bearing"] < 360.0
         assert p["minAglM"] >= 90.0
         assert len(p["center"]) == 2 and p["marker"] is not None
+
+
+def test_drone_chase_auto_opens_and_syncs_elevation_chart() -> None:
+    html = (ROOT / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    css = (ROOT / "app" / "static" / "styles.css").read_text(encoding="utf-8")
+    js = (ROOT / "app" / "static" / "app.js").read_text(encoding="utf-8")
+
+    # All 3 map tabs have an elevation drawer (including My Trips)
+    assert 'id="elev-drawer"' in html
+    assert 'id="explore-elev-drawer"' in html
+    assert 'id="trip-elev-drawer"' in html
+    assert 'id="trip-elev-chart-container"' in html
+    # Drone HUD lifts cleanly above the elevation drawer when open
+    assert "body.drone-elev-open .drone-hud" in css
+    # Each Drone Chase launcher opens its elevation drawer & syncs the blue dot
+    assert "function openTripElevationDrawer(" in js
+    assert "function _syncDroneHudElevationOffset(" in js
+    assert 'else if (_droneState.mode === "trip")' in js
+    assert "openMainElevationDrawer(trail);" in js
+    assert "openExploreElevationDrawer(feat);" in js
+    assert "openTripElevationDrawer({" in js
+    # Drone Chase must suppress map moveend storms (no "Failed to load library" flood)
+    assert "if (map._droneFlightActive) return;" in js
+    assert "if (exploreMap._droneFlightActive) return;" in js
+    assert "if (tripsState.map._droneFlightActive) return;" in js
+    # Checkpoint flags render on the elevation chart SVG
+    assert 'class="elev-checkpoint-flag"' in js
+
+
+def test_planned_trip_elevation_profile_order_zero_stub_and_checkpoints() -> None:
+    from app.gpx_utils import extract_elevation_profile
+
+    gpx_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="FindTrails (Trip Planner)" xmlns="http://www.topografix.com/GPX/1/1">
+  <wpt lat="33.511372" lon="-111.943538"><ele>421.0</ele><name>Start #1: Cholla Spur</name></wpt>
+  <wpt lat="33.511817" lon="-111.944962"><ele>425.0</ele><name>Connector 1-&gt;2 Start (Cholla Spur -&gt; Cholla)</name></wpt>
+  <wpt lat="33.511817" lon="-111.944962"><ele>425.0</ele><name>Trail #2 Start: Cholla</name></wpt>
+  <wpt lat="33.520476" lon="-111.972035"><ele>785.0</ele><name>Finish: Cholla</name></wpt>
+  <trk><name>Complete Plan</name>
+    <trkseg>
+      <trkpt lat="33.511372" lon="-111.943538"><ele>421.0</ele></trkpt>
+      <trkpt lat="33.511817" lon="-111.944962"><ele>425.0</ele></trkpt>
+    </trkseg>
+    <trkseg>
+      <trkpt lat="33.511817" lon="-111.944962"><ele>0.0</ele></trkpt>
+      <trkpt lat="33.511817" lon="-111.944962"><ele>0.0</ele></trkpt>
+    </trkseg>
+    <trkseg>
+      <trkpt lat="33.511817" lon="-111.944962"><ele>425.0</ele></trkpt>
+      <trkpt lat="33.514734" lon="-111.961701"><ele>620.0</ele></trkpt>
+      <trkpt lat="33.520476" lon="-111.972035"><ele>785.0</ele></trkpt>
+    </trkseg>
+  </trk>
+</gpx>""".encode("utf-8")
+
+    prof = extract_elevation_profile(gpx_xml, source="planned_trip")
+    assert prof["has_elevation"] is True
+    # Must preserve start->finish direction (never flipped backwards by chain_segments)
+    assert prof["profile"][0]["ele_m"] == 421.0
+    assert prof["profile"][-1]["ele_m"] == 785.0
+    # Must drop the degenerate 0.0m sea-level stub
+    assert prof["min_ele_m"] == 421.0
+    assert prof["max_ele_m"] == 785.0
+    # Must project checkpoints & deduplicate co-located Connector 1->2 Start against Trail #2 Start
+    cp_names = [c["name"] for c in prof["checkpoints"]]
+    assert "Start #1: Cholla Spur" in cp_names
+    assert "Trail #2 Start: Cholla" in cp_names
+    assert "Finish: Cholla" in cp_names
+    assert not any("Connector 1->2" in n for n in cp_names)
+
+

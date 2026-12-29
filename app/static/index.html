@@ -302,6 +302,18 @@
               <div class="trip-map-resize" id="trip-map-resize" role="separator" aria-orientation="horizontal"
                    aria-label="Resize plan map height" aria-valuemin="240" aria-valuemax="900" aria-valuenow="390"
                    tabindex="0" title="Drag to resize map height (arrow keys work too)"></div>
+
+              <!-- INTERACTIVE ELEVATION PROFILE DRAWER (shown during Drone Chase) -->
+              <div id="trip-elev-drawer" class="elev-drawer hidden">
+                <div class="elev-header">
+                  <div class="elev-title-group">
+                    <strong id="trip-elev-trail-name">Trail Elevation Profile</strong>
+                    <span class="muted small" id="trip-elev-stats"></span>
+                  </div>
+                  <button class="btn btn-sm btn-ghost" id="btn-close-trip-elev" aria-label="Close elevation profile" type="button">✕</button>
+                </div>
+                <div id="trip-elev-chart-container" class="elev-chart-container"></div>
+              </div>
             </div>
 
             <div class="trip-workspace-resizer" id="trip-workspace-resizer" role="separator" aria-orientation="vertical" aria-label="Resize map and trails sidebar" tabindex="0" title="Drag to resize map and trails panel (double-click to reset)">

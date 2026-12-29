@@ -1463,6 +1463,7 @@ function initMap() {
     });
 
     map.on("moveend", () => {
+      if (map._droneFlightActive) return;
       if (_libraryGeoCache && _libraryGeoNeedsFetch(_libraryGeoCache.fingerprint)) {
         refreshLibrary({ coalesce: true });
       }
@@ -2044,9 +2045,9 @@ function attachCameraFloorGuard(map, isTerrainActive) {
   map.on("movestart", (e) => {
     if (e && e.originalEvent) corrections = 0; // user gesture: fresh budget
   });
-  map.on("moveend", () => { if (!correcting) schedule(120); });
+  map.on("moveend", () => { if (!correcting && !map._droneFlightActive) schedule(120); });
   // DEM tiles may arrive after the move settles; idle catches that case.
-  map.on("idle", () => { if (!correcting) schedule(120); });
+  map.on("idle", () => { if (!correcting && !map._droneFlightActive) schedule(120); });
 }
 
 let _terrainDemSeq = 0;
@@ -2435,7 +2436,9 @@ async function _refreshLibraryInner({ seq, params, listOnly, zoomBucket, bbox })
     state.libraryLoadError = err.message;
     const hs = document.getElementById("header-stats");
     if (hs && !state.trails.length) hs.textContent = "Library failed to load";
-    toast(`Failed to load library: ${err.message}`, "err");
+    if (!(_droneState.active && _droneState.mode === "map")) {
+      toast(`Failed to load library: ${err.message}`, "err");
+    }
   } finally {
     state.libraryLoading = false;
     // Re-render only the empty/loading/error states; a populated list
@@ -2768,8 +2771,9 @@ const _libSidebarCollapsed = { trips: false, library: false };
 
 function _isLibraryTripTrail(t) {
   if (!t) return false;
-  const tripNames = (typeof tripsState !== "undefined" && tripsState.memberships?.[String(t.id)]) || [];
-  if (tripNames.length > 0) return true;
+  // Only actual saved Trip plans belong under "My Trips"; individual trails
+  // merely referenced as segments of a trip stay under "My Trails" (with their
+  // "Used in: <trip>" badge).
   return String(t.source || "").trim().toLowerCase() === "planned_trip";
 }
 
@@ -2887,7 +2891,7 @@ function renderTrailList() {
 
   el.innerHTML =
     renderLibSection("trips", "My Trips", "🗺", tripGroupAll, {
-      emptyHint: "No trails assigned to My Trips plans match the current filter",
+      emptyHint: "No saved My Trips plans match the current filter",
     }) +
     renderLibSection("library", "My Trails", "★", trailGroupAll, {
       cap: LIB_LIST_CAP,
@@ -3266,6 +3270,45 @@ function renderElevationChart(containerEl, profData, onHoverPoint) {
     }
   }
 
+  const checkpoints = (Array.isArray(profData.checkpoints) ? profData.checkpoints : [])
+    .filter((cp) => cp && Number.isFinite(Number(cp.d_km)))
+    .map((cp) => {
+      let eleM = cp.ele_m != null && Number.isFinite(Number(cp.ele_m)) ? Number(cp.ele_m) : null;
+      if (eleM == null) {
+        let near = pts[0];
+        let bestD = Infinity;
+        for (const p of pts) {
+          const dd = Math.abs(p.d_km - Number(cp.d_km));
+          if (dd < bestD) { bestD = dd; near = p; }
+        }
+        eleM = near.ele_m;
+      }
+      return { ...cp, d_km: Number(cp.d_km), ele_m: eleM };
+    });
+  const cpColorFor = (kind) => (
+    kind === "start" ? "#4ade80"
+      : kind === "finish" ? "#f87171"
+      : kind === "connector" ? "#c084fc"
+      : kind === "trail" ? "#38bdf8"
+      : "#fbbf24"
+  );
+  const checkpointsSvg = checkpoints.map((cp) => {
+    const cx = xOf(cp.d_km);
+    const cy = yOf(cp.ele_m);
+    const poleTop = Math.max(4, cy - 14);
+    const col = cpColorFor(cp.kind);
+    const flagDir = cx > W - padR - 14 ? -1 : 1;
+    const tipX = cx + flagDir * 8;
+    const safeName = escapeHtml(cp.name || cp.short_label || "Checkpoint");
+    return `
+      <g class="elev-checkpoint-flag" data-cp-km="${cp.d_km.toFixed(3)}">
+        <title>🚩 ${safeName} (${(cp.d_km * 0.621371).toFixed(2)} mi • ${Math.round(cp.ele_m * 3.28084).toLocaleString()} ft)</title>
+        <line x1="${cx.toFixed(1)}" y1="${cy.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${poleTop.toFixed(1)}" stroke="#e2e8f0" stroke-width="1.3"/>
+        <polygon points="${cx.toFixed(1)},${poleTop.toFixed(1)} ${tipX.toFixed(1)},${(poleTop + 3.2).toFixed(1)} ${cx.toFixed(1)},${(poleTop + 6.4).toFixed(1)}" fill="${col}" stroke="#0f1419" stroke-width="0.6"/>
+        <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="2.2" fill="${col}" stroke="#0f1419" stroke-width="0.9"/>
+      </g>`;
+  }).join("");
+
   containerEl.innerHTML = `
     <svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" style="display:block;touch-action:none;">
       <defs>
@@ -3279,6 +3322,7 @@ function renderElevationChart(containerEl, profData, onHoverPoint) {
       ${xAxisSvg}
       <polygon points="${areaCoords}" fill="url(#${gradId})"/>
       <polyline points="${lineCoords}" fill="none" stroke="#ff6b2b" stroke-width="2.2" stroke-linejoin="round"/>
+      ${checkpointsSvg}
       <circle cx="${peakX.toFixed(1)}" cy="${peakY.toFixed(1)}" r="3.2" fill="#fbbf24" stroke="#0f1419" stroke-width="1.2"/>
       <text x="${peakLabelX.toFixed(1)}" y="${Math.max(10, peakY - 5).toFixed(1)}" fill="#fbbf24" font-size="9.5" font-weight="700" text-anchor="${peakAnchor}">▲ ${peakFt.toLocaleString()} ft</text>
       <line class="elev-crosshair" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="#38bdf8" stroke-width="1.5" visibility="hidden"/>
@@ -3308,7 +3352,20 @@ function renderElevationChart(containerEl, profData, onHoverPoint) {
     const g = Number(best.grade_pct || 0);
     const gSign = g > 0 ? "+" : "";
     const gColor = g >= 10 ? "#f87171" : g > 3 ? "#fbbf24" : g < -3 ? "#38bdf8" : "#4ade80";
-    tip.innerHTML = `<span style="color:#7dd3fc;font-weight:600;">${best.d_km.toFixed(2)} km / ${mi} mi</span> • <span style="color:#fbbf24;font-weight:600;">${Math.round(best.ele_m)} m / ${ft.toLocaleString()} ft</span> • <span style="color:${gColor};font-weight:700;">Grade ${gSign}${g}%</span>`;
+    let nearCpHtml = "";
+    if (checkpoints.length) {
+      const threshKm = Math.max(0.08, maxD * 0.02);
+      let nearCp = null;
+      let nearDist = threshKm;
+      for (const cp of checkpoints) {
+        const d = Math.abs(cp.d_km - best.d_km);
+        if (d <= nearDist) { nearDist = d; nearCp = cp; }
+      }
+      if (nearCp) {
+        nearCpHtml = ` • <span style="color:${cpColorFor(nearCp.kind)};font-weight:700;">🚩 ${escapeHtml(nearCp.name || nearCp.short_label || "Checkpoint")}</span>`;
+      }
+    }
+    tip.innerHTML = `<span style="color:#7dd3fc;font-weight:600;">${best.d_km.toFixed(2)} km / ${mi} mi</span> • <span style="color:#fbbf24;font-weight:600;">${Math.round(best.ele_m)} m / ${ft.toLocaleString()} ft</span> • <span style="color:${gColor};font-weight:700;">Grade ${gSign}${g}%</span>${nearCpHtml}`;
     tip.classList.remove("hidden");
 
     const rect = svg.getBoundingClientRect();
@@ -3546,6 +3603,7 @@ document.getElementById("btn-close-elev").addEventListener("click", () => {
   activeMainChartCtrl = null;
   setMapEndpoints(state.map, state.mapLoaded, "selected-endpoints", null, null);
   setMapHoverDot(state.map, state.mapLoaded, "elev-hover-dot", null);
+  if (typeof _syncDroneHudElevationOffset === "function") _syncDroneHudElevationOffset();
 });
 
 window.revealTrail = async (id) => {
@@ -5649,11 +5707,13 @@ function renderExploreSidebarList(decorated) {
   const otherItems = [];
   for (const f of decorated) {
     const p = f.properties || {};
+    const lib = _resolveExploreLibraryTrail(p);
+    const isSavedTripPlan = String(lib?.source || "").trim().toLowerCase() === "planned_trip";
     const tripNames = _exploreTripNamesForFeature(p);
-    if (tripNames.length) {
+    if (isSavedTripPlan) {
       tripsItems.push({ f, tripNames });
-    } else if (p.already_downloaded || p.library_id != null || p.source === "library") {
-      libraryItems.push({ f, tripNames: [] });
+    } else if (p.already_downloaded || p.library_id != null || p.source === "library" || lib) {
+      libraryItems.push({ f, tripNames });
     } else {
       otherItems.push({ f, tripNames: [] });
     }
@@ -5686,7 +5746,7 @@ function renderExploreSidebarList(decorated) {
 
   listEl.innerHTML =
     renderSection("trips", "My Trips", "🗺", tripsItems, {
-      emptyHint: "No trails from your My Trips plans in this view",
+      emptyHint: "No saved My Trips plans in this view",
       allowDelete: true,
     }) +
     renderSection("library", "My Trails", "★", libraryItems, {
@@ -5728,6 +5788,7 @@ function closeExploreElevationDrawer() {
   const drawer = document.getElementById("explore-elev-drawer");
   if (drawer) drawer.classList.add("hidden");
   setMapHoverDot(exploreMap, exploreMapLoaded, "explore-elev-hover-dot", null);
+  if (typeof _syncDroneHudElevationOffset === "function") _syncDroneHudElevationOffset();
 }
 
 function _renderExploreElevationStats(prof, gainM) {
@@ -7121,6 +7182,7 @@ function ensureExploreMap() {
     });
 
     exploreMap.on("moveend", () => {
+      if (exploreMap._droneFlightActive) return;
       updateExploreScanButton();
       if (exploreSuppressNextAutoScan) {
         exploreSuppressNextAutoScan = false;
@@ -15539,6 +15601,7 @@ function closeTripDetail() {
   if (typeof stopDroneFlight === "function" && _droneState.active && _droneState.mode === "trip") {
     stopDroneFlight({ restoreCamera: false });
   }
+  if (typeof closeTripElevationDrawer === "function") closeTripElevationDrawer();
   tripsState.current = null;
   tripsState.cutSession = null;
   tripsState.reversalProposals = null;
@@ -15797,16 +15860,14 @@ function _tripWizardInlineHtml(trip, legIdx, conn = null) {
   }
   if (wiz.phase === "choosing") {
     const nextLeg = _findNextUnconnectedWizardLeg(trip, wiz, idx + 1);
-    const nextLabel = nextLeg >= 0
-      ? `✓ Use Selected & Next (#${nextLeg + 1} → #${nextLeg + 2}) →`
-      : "✓ Use Selected & Finish";
+    const nextLabel = nextLeg >= 0 ? "✓ Use Selected & Next →" : "✓ Use Selected & Finish";
     const isOk = conn?.status === "ok";
     const actionBtns = isOk
       ? `<button class="btn btn-sm btn-primary" type="button" data-trip-action="wizard-next-leg">${escapeHtml(nextLabel)}</button>
          ${nextLeg >= 0 ? `<button class="btn btn-sm btn-ghost" type="button" data-trip-action="wizard-skip-leg">Skip Leg</button>` : ""}
          <button class="btn btn-sm btn-ghost" type="button" data-trip-action="wizard-stop">Stop</button>`
       : `<button class="btn btn-sm btn-primary" type="button" data-trip-action="wizard-retry-leg">↻ Retry with Rules</button>
-         <button class="btn btn-sm" type="button" data-trip-action="wizard-skip-leg">${nextLeg >= 0 ? `Skip & Next (#${nextLeg + 1} → #${nextLeg + 2}) →` : "Finish"}</button>
+         <button class="btn btn-sm" type="button" data-trip-action="wizard-skip-leg">${nextLeg >= 0 ? "Skip & Next →" : "Finish"}</button>
          <button class="btn btn-sm btn-ghost" type="button" data-trip-action="wizard-stop">Stop</button>`;
     return `
       <div class="trip-leg-wizard-inline trip-leg-wizard-choose">
@@ -15850,7 +15911,7 @@ function _tripConnectorLegHtml(trip, conn, legIdx, legLabel = "") {
   const fromName = trip.trails?.[legIdx]?.name || `Trail #${legIdx + 1}`;
   const toName = trip.trails?.[legIdx + 1]?.name || `Trail #${legIdx + 2}`;
   const tag = legLabel || `#${legIdx + 1}a`;
-  const cls = conn.status === "ok" ? "" : conn.status === "exceeds_cap" ? "leg-cap" : "leg-blocked";
+  const cls = conn.status === "ok" ? "leg-done" : conn.status === "exceeds_cap" ? "leg-cap" : "leg-blocked";
   const isSel = tripsState.selectedConnectorLeg === Number(legIdx);
   const isWiz = tripsState.connectWizard?.legIdx === Number(legIdx);
   const isRev = isWiz && tripsState.connectWizard?.phase === "reversal";
@@ -15935,6 +15996,13 @@ function _tripTrailRowHtml(trip, m, color, seqLabel = "#1") {
   const revertBtnHtml = (undoStack.length >= 2 || (undoStack.length === 0 && isModified))
     ? `<button class="btn btn-sm btn-ghost" type="button" data-trip-action="revert-trail" data-id="${Number(m.id)}" aria-label="Revert ${escapeHtml(m.name)} to original GPX" title="Revert all edits and restore the original untouched GPX">↺ Original</button>`
     : "";
+  const rt = String(m.route_type || "").trim();
+  const isOutAndBack = !m.is_trimmed && /out\s*(&|and)\s*back/i.test(rt);
+  const routeTypeHtml = rt
+    ? (isOutAndBack
+      ? `<span class="trip-outback-glow" title="Out &amp; Back trail — use ✂ Cut if you only want to hike it one-way in this trip">${escapeHtml(rt)}</span>`
+      : escapeHtml(rt))
+    : "";
   return `
   <div class="trip-trail-row ${tripsState.selectedTrailId === m.id || isCutting ? "selected" : ""}" draggable="true"
        data-trip-trail-id="${Number(m.id)}" style="border-left-color:${color};">
@@ -15945,7 +16013,7 @@ function _tripTrailRowHtml(trip, m, color, seqLabel = "#1") {
         <button type="button" class="trip-trail-name" data-trip-action="focus-trail" data-id="${Number(m.id)}"
                 title="Show on map">${escapeHtml(m.name)}</button>
         ${connBadge}${difficultyBadgeHtml(m.difficulty) || estimatedDifficultyBadgeHtml(m)}${revBadge}${cutBadge}
-        <div class="muted small">${escapeHtml(loc)}${loc ? " • " : ""}${fmtDist(m.distance_km)}${m.is_trimmed && m.full_distance_km ? ` (of ${fmtDist(m.full_distance_km)})` : ""} • ↗ ${fmtElev(m.elevation_gain_m)}${(m.is_trimmed || m.reversed) && Number(m.elevation_loss_m || 0) > 0 ? ` • ↘ ${fmtElev(m.elevation_loss_m)}` : ""}${m.est_minutes ? ` • <span title="${escapeHtml(_estBasisTitle({ est_flat_mph: m.est_flat_mph, est_climb_ft_per_hr: m.est_climb_ft_per_hr, est_basis: m.est_basis }))}">⏱ ${escapeHtml(fmtDuration(m.est_minutes, m.est_activity))}</span>` : ""} • ${escapeHtml(m.route_type || "")}</div>
+        <div class="muted small">${escapeHtml(loc)}${loc ? " • " : ""}${fmtDist(m.distance_km)}${m.is_trimmed && m.full_distance_km ? ` (of ${fmtDist(m.full_distance_km)})` : ""} • ↗ ${fmtElev(m.elevation_gain_m)}${(m.is_trimmed || m.reversed) && Number(m.elevation_loss_m || 0) > 0 ? ` • ↘ ${fmtElev(m.elevation_loss_m)}` : ""}${m.est_minutes ? ` • <span title="${escapeHtml(_estBasisTitle({ est_flat_mph: m.est_flat_mph, est_climb_ft_per_hr: m.est_climb_ft_per_hr, est_basis: m.est_basis }))}">⏱ ${escapeHtml(fmtDuration(m.est_minutes, m.est_activity))}</span>` : ""}${routeTypeHtml ? ` • ${routeTypeHtml}` : ""}</div>
         <input type="text" class="trip-member-note" data-trip-member-note="${Number(m.id)}"
                value="${escapeHtml(m.trip_note || "")}" maxlength="500"
                placeholder="Note (Saturday, early start, no water…)"
@@ -16552,7 +16620,10 @@ function _ensureTripMap() {
     tripsState.map.on("move", () => {
       if (tripScanActiveTiles.size > 0) renderTripScanActiveTiles();
     });
-    tripsState.map.on("moveend", () => scheduleSaveUiState());
+    tripsState.map.on("moveend", () => {
+      if (tripsState.map._droneFlightActive) return;
+      scheduleSaveUiState();
+    });
     _attachTripBoxZoom(tripsState.map);
     _attachTripMapContextMenu(tripsState.map);
     if (tripsState.pendingRestoredView?.center) {
@@ -18971,6 +19042,8 @@ function _findNextUnconnectedWizardLeg(trip, wiz, afterLegIdx) {
   const checkLeg = (i) => {
     if (wiz.confirmedLegs.has(i) || wiz.skippedLegs.has(i)) return false;
     if (!wiz.recalculating && okConnLegs.has(i)) return false;
+    const gapM = _tripLegGapMeters(trails[i], trails[i + 1]);
+    if (gapM != null && gapM <= TRIP_DIRECT_JUNCTION_M) return false;
     return true;
   };
   for (let i = Math.max(0, Number(afterLegIdx)); i < totalLegs; i++) {
@@ -20836,8 +20909,144 @@ function _setDroneRoute(targetMap, path) {
   } catch {}
 }
 
+let activeTripProfile = null;
+let activeTripChartCtrl = null;
+let _tripElevSeq = 0;
+
+function _buildElevationProfileFromCoords(rawCoords, map = null) {
+  const valid = [];
+  for (const c of rawCoords || []) {
+    if (!Array.isArray(c) || c.length < 2) continue;
+    const lon = Number(c[0]);
+    const lat = Number(c[1]);
+    if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
+    const z = c.length >= 3 && c[2] != null && Number.isFinite(Number(c[2])) ? Number(c[2]) : null;
+    valid.push([lon, lat, z]);
+  }
+  if (valid.length < 2) return { has_elevation: false, profile: [] };
+
+  const step = Math.max(1, Math.floor(valid.length / 240));
+  const sampled = [];
+  let cumKm = 0;
+  for (let i = 0; i < valid.length; i++) {
+    if (i > 0) {
+      cumKm += haversineKmJs(valid[i - 1][1], valid[i - 1][0], valid[i][1], valid[i][0]);
+    }
+    if (i === 0 || i === valid.length - 1 || i % step === 0) {
+      sampled.push({ lon: valid[i][0], lat: valid[i][1], d_km: Number(cumKm.toFixed(4)), ele_m: valid[i][2] });
+    }
+  }
+
+  let hasEle = sampled.filter((p) => p.ele_m != null).length >= 2;
+  if (!hasEle && map && typeof map.queryTerrainElevation === "function") {
+    const exag = Number(map.getTerrain?.()?.exaggeration) || 1.0;
+    for (const p of sampled) {
+      try {
+        const q = map.queryTerrainElevation([p.lon, p.lat]);
+        if (typeof q === "number" && Number.isFinite(q)) p.ele_m = Number((q / exag).toFixed(1));
+      } catch {}
+    }
+    hasEle = sampled.filter((p) => p.ele_m != null).length >= 2;
+  }
+
+  let minE = Infinity;
+  let maxE = -Infinity;
+  let gain = 0;
+  let loss = 0;
+  let prevE = null;
+  for (const p of sampled) {
+    if (p.ele_m == null) continue;
+    if (p.ele_m < minE) minE = p.ele_m;
+    if (p.ele_m > maxE) maxE = p.ele_m;
+    if (prevE != null) {
+      const d = p.ele_m - prevE;
+      if (d > 0) gain += d;
+      else loss += -d;
+    }
+    prevE = p.ele_m;
+  }
+  return {
+    has_elevation: hasEle,
+    profile: sampled,
+    min_ele_m: Number.isFinite(minE) ? minE : null,
+    max_ele_m: Number.isFinite(maxE) ? maxE : null,
+    elevation_gain_m: Math.round(gain),
+    elevation_loss_m: Math.round(loss),
+  };
+}
+
+function closeTripElevationDrawer() {
+  _tripElevSeq++;
+  activeTripProfile = null;
+  activeTripChartCtrl = null;
+  const drawer = document.getElementById("trip-elev-drawer");
+  if (drawer) drawer.classList.add("hidden");
+  _syncDroneHudElevationOffset();
+}
+
+async function openTripElevationDrawer({ name, rawCoords, map = null, memberTrailId = null, checkpoints = null } = {}) {
+  const drawer = document.getElementById("trip-elev-drawer");
+  const titleEl = document.getElementById("trip-elev-trail-name");
+  const statsEl = document.getElementById("trip-elev-stats");
+  const chartEl = document.getElementById("trip-elev-chart-container");
+  if (!drawer || !chartEl) return;
+
+  const seq = ++_tripElevSeq;
+  if (titleEl) titleEl.textContent = name || "Trip Elevation Profile";
+  if (statsEl) statsEl.textContent = "";
+  drawer.classList.remove("hidden");
+  _syncDroneHudElevationOffset();
+
+  let prof = null;
+  if (memberTrailId != null) {
+    try {
+      const data = await api(`/api/trails/${Number(memberTrailId)}/elevation`);
+      if (seq !== _tripElevSeq) return;
+      if (data?.has_elevation && (data.profile || []).length >= 2) prof = data;
+    } catch {}
+  }
+  if (seq !== _tripElevSeq) return;
+  if (!prof || !prof.has_elevation) {
+    prof = _buildElevationProfileFromCoords(rawCoords, map);
+  }
+  if (Array.isArray(checkpoints) && checkpoints.length && (!prof.checkpoints || !prof.checkpoints.length)) {
+    prof = { ...prof, checkpoints };
+  }
+  activeTripProfile = prof;
+  if (statsEl) {
+    if (prof.has_elevation && prof.min_ele_m != null && prof.max_ele_m != null) {
+      const minFt = Math.round(prof.min_ele_m * 3.28084).toLocaleString();
+      const maxFt = Math.round(prof.max_ele_m * 3.28084).toLocaleString();
+      const gainTxt = prof.elevation_gain_m != null ? ` • ↗ ${fmtElev(prof.elevation_gain_m)}` : "";
+      statsEl.textContent = `Min ${minFt} ft • Max ${maxFt} ft${gainTxt}`;
+    } else {
+      statsEl.textContent = "Loading elevation…";
+    }
+  }
+  activeTripChartCtrl = renderElevationChart(chartEl, prof, () => {});
+  _syncDroneHudElevationOffset();
+}
+
+document.getElementById("btn-close-trip-elev")?.addEventListener("click", closeTripElevationDrawer);
+
+function _syncDroneHudElevationOffset() {
+  if (!_droneState.active) {
+    document.body.classList.remove("drone-elev-open");
+    return;
+  }
+  const drawerId = _droneState.mode === "map"
+    ? "elev-drawer"
+    : _droneState.mode === "explore"
+      ? "explore-elev-drawer"
+      : "trip-elev-drawer";
+  const drawer = document.getElementById(drawerId);
+  const isOpen = Boolean(drawer && !drawer.classList.contains("hidden"));
+  document.body.classList.toggle("drone-elev-open", isOpen);
+}
+
 function _syncDroneElevationChart(pose) {
   if (!_droneState.active || !_droneState.path) return;
+  _syncDroneHudElevationOffset();
   let prof = null;
   let ctrl = null;
   if (_droneState.mode === "map") {
@@ -20851,6 +21060,12 @@ function _syncDroneElevationChart(pose) {
     if (drawer && !drawer.classList.contains("hidden")) {
       prof = activeExploreProfile;
       ctrl = activeExploreChartCtrl;
+    }
+  } else if (_droneState.mode === "trip") {
+    const drawer = document.getElementById("trip-elev-drawer");
+    if (drawer && !drawer.classList.contains("hidden")) {
+      prof = activeTripProfile;
+      ctrl = activeTripChartCtrl;
     }
   }
   if (!prof || !ctrl || typeof ctrl.highlightPoint !== "function") return;
@@ -20874,6 +21089,8 @@ function _syncDroneElevationChart(pose) {
 function _clearDroneElevationChart() {
   try { activeMainChartCtrl?.clear?.(); } catch {}
   try { activeExploreChartCtrl?.clear?.(); } catch {}
+  try { activeTripChartCtrl?.clear?.(); } catch {}
+  document.body.classList.remove("drone-elev-open");
 }
 
 function _setDroneMarker(targetMap, pt) {
@@ -21353,6 +21570,9 @@ async function startDroneFlight({ mode, map, name, rawCoords, sourceKey = null }
 
   const launch = () => {
     if (!_droneState.active || _droneState.map !== map) return;
+    if (mode === "trip" && (!activeTripProfile || !activeTripProfile.has_elevation)) {
+      openTripElevationDrawer({ name: _droneState.name, rawCoords, map });
+    }
     _droneState.preparing = false;
     _droneState.lastTs = 0;
     _applyDroneFrame(_droneState.u, 0);
@@ -21394,6 +21614,7 @@ document.getElementById("btn-map-drone")?.addEventListener("click", async () => 
   const trail = (state.trails || []).find((t) => Number(t.id) === Number(tid));
   if (!trail) return;
   try {
+    openMainElevationDrawer(trail);
     const detail = await api(`/api/trails/${tid}`);
     const geom = detail?.geojson || trail.geojson;
     const rawCoords = _droneFlattenGeojson(geom);
@@ -21411,6 +21632,7 @@ document.getElementById("btn-explore-drone")?.addEventListener("click", async ()
   if (!exploreFocusedKey || !exploreMap || !exploreMapLoaded) return;
   const feat = exploreFeatures.find((f) => f.properties?.cache_key === exploreFocusedKey);
   if (!feat) return;
+  openExploreElevationDrawer(feat);
   const rawCoords = _droneFlattenGeojson(feat.geometry);
   await startDroneFlight({
     mode: "explore",
@@ -21453,6 +21675,7 @@ document.getElementById("btn-trip-drone")?.addEventListener("click", async () =>
     }
   }
 
+  let tripCheckpoints = [];
   if (rawCoords.length < 2) {
     // Combine entire trip end-to-end (trails + routed connectors in sequence)!
     const connByLeg = new Map();
@@ -21460,13 +21683,60 @@ document.getElementById("btn-trip-drone")?.addEventListener("click", async () =>
       if (c.status === "ok" && c.geojson) connByLeg.set(Number(c.leg_index), c.geojson);
     }
     const trails = trip.trails || [];
+    let cumKm = 0;
+    const appendCoords = (segCoords) => {
+      for (let j = 0; j < segCoords.length; j++) {
+        const pt = segCoords[j];
+        if (rawCoords.length > 0) {
+          const prev = rawCoords[rawCoords.length - 1];
+          cumKm += haversineKmJs(Number(prev[1]), Number(prev[0]), Number(pt[1]), Number(pt[0]));
+        }
+        rawCoords.push(pt);
+      }
+    };
     for (let i = 0; i < trails.length; i++) {
-      if (trails[i].geojson) rawCoords.push(..._droneFlattenGeojson(trails[i].geojson));
+      const tCoords = trails[i].geojson ? _droneFlattenGeojson(trails[i].geojson) : [];
+      if (tCoords.length >= 2) {
+        tripCheckpoints.push({
+          d_km: Number(cumKm.toFixed(3)),
+          ele_m: tCoords[0].length >= 3 ? Number(tCoords[0][2]) : null,
+          name: i === 0 ? `Start #1: ${trails[i].name}` : `Trail #${i + 1} Start: ${trails[i].name}`,
+          short_label: `#${i + 1}`,
+          kind: i === 0 ? "start" : "trail",
+        });
+        appendCoords(tCoords);
+      }
       const cGeo = connByLeg.get(i);
-      if (cGeo) rawCoords.push(..._droneFlattenGeojson(cGeo));
+      const cCoords = cGeo ? _droneFlattenGeojson(cGeo) : [];
+      if (cCoords.length >= 2) {
+        const spanM = haversineKmJs(
+          Number(cCoords[0][1]), Number(cCoords[0][0]),
+          Number(cCoords[cCoords.length - 1][1]), Number(cCoords[cCoords.length - 1][0])
+        ) * 1000;
+        if (cCoords.length > 2 || spanM > 1.0) {
+          appendCoords(cCoords);
+        }
+      }
+    }
+    if (trails.length && rawCoords.length >= 2) {
+      const lastPt = rawCoords[rawCoords.length - 1];
+      tripCheckpoints.push({
+        d_km: Number(cumKm.toFixed(3)),
+        ele_m: lastPt.length >= 3 ? Number(lastPt[2]) : null,
+        name: `Finish: ${trails[trails.length - 1].name}`,
+        short_label: "Fin",
+        kind: "finish",
+      });
     }
   }
 
+  openTripElevationDrawer({
+    name,
+    rawCoords,
+    map: tripsState.map,
+    memberTrailId: tripsState.selectedTrailId != null ? Number(tripsState.selectedTrailId) : null,
+    checkpoints: tripCheckpoints,
+  });
   await startDroneFlight({ mode: "trip", map: tripsState.map, name, rawCoords, sourceKey: tripKey });
 });
 

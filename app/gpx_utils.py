@@ -594,7 +594,56 @@ def extract_elevation_profile(
         except Exception:
             recorded_min = None
 
-    chained = chain_segments(raw_segments) if len(raw_segments) > 1 else raw_segments
+    # Drop degenerate <=1 m direct-junction stub segments that carry fake 0.0 m
+    # sea-level elevation when neighboring segments have real elevations.
+    if len(raw_segments) > 1:
+        real_eles = [
+            pt[2]
+            for seg in raw_segments
+            if len(seg) > 2 or haversine_m(seg[0][0], seg[0][1], seg[-1][0], seg[-1][1]) > 1.0
+            for pt in seg
+            if pt[2] is not None and abs(float(pt[2])) > 20.0
+        ]
+        if real_eles:
+            cleaned_segs = [
+                seg
+                for seg in raw_segments
+                if not (
+                    len(seg) <= 2
+                    and haversine_m(seg[0][0], seg[0][1], seg[-1][0], seg[-1][1]) <= 1.0
+                    and all(pt[2] is None or float(pt[2]) == 0.0 for pt in seg)
+                )
+            ]
+            if cleaned_segs:
+                raw_segments = cleaned_segs
+
+    # Preserve exact segment order & direction for planned trips, editor saves,
+    # or any multi-segment GPX whose segments are already sequentially ordered
+    # head-to-tail (only run chain_segments for unordered OSM way soups).
+    creator_low = str(getattr(gpx, "creator", "") or "").lower()
+    is_ordered_source = (
+        source == "planned_trip"
+        or "trip planner" in creator_low
+        or "gpx editor" in creator_low
+    )
+    if len(raw_segments) > 1 and not is_ordered_source:
+        seq_gaps = [
+            haversine_m(
+                raw_segments[i][-1][0],
+                raw_segments[i][-1][1],
+                raw_segments[i + 1][0][0],
+                raw_segments[i + 1][0][1],
+            )
+            for i in range(len(raw_segments) - 1)
+        ]
+        if seq_gaps and all(g <= 500.0 for g in seq_gaps):
+            is_ordered_source = True
+
+    chained = (
+        raw_segments
+        if (len(raw_segments) <= 1 or is_ordered_source)
+        else chain_segments(raw_segments)
+    )
     raw_pts: list[tuple[float, float, float | None]] = [pt for seg in chained for pt in seg]
 
     if len(raw_pts) < 2:
@@ -671,9 +720,78 @@ def extract_elevation_profile(
     est = estimate_activity_detail(cum_km, gain_m, activity=activity, settings=settings)
     est_min = est["minutes"]
 
+    # Project GPX waypoints onto cumulative distance as elevation chart checkpoints.
+    checkpoints: list[dict[str, Any]] = []
+    if getattr(gpx, "waypoints", None) and series:
+        for wpt in gpx.waypoints:
+            if wpt.latitude is None or wpt.longitude is None:
+                continue
+            wlat, wlon = float(wpt.latitude), float(wpt.longitude)
+            wname = str(wpt.name or "").strip() or "Checkpoint"
+            best_pt = None
+            best_m = 300.0
+            for spt in series:
+                dm = haversine_m(wlat, wlon, spt[1], spt[2])
+                if dm < best_m:
+                    best_m = dm
+                    best_pt = spt
+            if best_pt is None:
+                continue
+            low = wname.lower()
+            if low.startswith("start #") or low == "start":
+                kind = "start"
+                short_label = "#1"
+            elif low.startswith("finish"):
+                kind = "finish"
+                short_label = "Fin"
+            elif low.startswith("trail #"):
+                kind = "trail"
+                m_num = re.search(r"#\d+", wname)
+                short_label = m_num.group(0) if m_num else wname[:8]
+            elif low.startswith("connector "):
+                kind = "connector"
+                m_leg = re.search(r"(\d+\s*->\s*\d+)", wname)
+                short_label = m_leg.group(1).replace(" ", "") if m_leg else "Conn"
+            else:
+                kind = "waypoint"
+                short_label = wname[:10]
+            ele_val = (
+                round(float(best_pt[3]), 1)
+                if best_pt[3] is not None
+                else (round(float(wpt.elevation), 1) if wpt.elevation is not None else None)
+            )
+            checkpoints.append(
+                {
+                    "d_km": round(best_pt[0], 3),
+                    "ele_m": ele_val,
+                    "name": wname,
+                    "short_label": short_label,
+                    "kind": kind,
+                    "lat": round(wlat, 6),
+                    "lon": round(wlon, 6),
+                }
+            )
+        # Deduplicate co-located connector-start flags when a real trail-start
+        # flag sits at the same junction (within 60 m along the track).
+        checkpoints.sort(key=lambda c: (c["d_km"], 0 if c["kind"] != "connector" else 1))
+        deduped_cps: list[dict[str, Any]] = []
+        for cp in checkpoints:
+            if (
+                cp["kind"] == "connector"
+                and any(
+                    other["kind"] in ("start", "trail", "finish")
+                    and abs(other["d_km"] - cp["d_km"]) <= 0.06
+                    for other in checkpoints
+                )
+            ):
+                continue
+            deduped_cps.append(cp)
+        checkpoints = deduped_cps
+
     return {
         "has_elevation": has_ele,
         "profile": profile_pts,
+        "checkpoints": checkpoints,
         "min_ele_m": round(min(eles), 1) if eles else None,
         "max_ele_m": round(max(eles), 1) if eles else None,
         "avg_grade_pct": round(sum(grades) / len(grades), 1) if grades else None,
