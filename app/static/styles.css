@@ -3753,6 +3753,21 @@ body.drone-elev-open .drone-hud {
 .drone-hud.hidden {
   display: none;
 }
+.pin-badge {
+  background: rgba(244, 63, 94, 0.18);
+  border-color: rgba(251, 113, 133, 0.55);
+  color: #fda4af;
+}
+.pin-coords-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
+}
+.pin-coords-row input {
+  width: 100%;
+}
+
 .hybrid-blend-pill {
   display: inline-flex;
   align-items: center;

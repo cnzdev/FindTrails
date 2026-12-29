@@ -671,9 +671,9 @@
             <div class="explore-place-search" id="explore-place-search">
               <input
                 type="search"
-                id="explore-place-input" role="combobox" aria-expanded="false" aria-controls="explore-place-dropdown" aria-autocomplete="list" aria-label="Jump to park, city, or country"
+                id="explore-place-input" role="combobox" aria-expanded="false" aria-controls="explore-place-dropdown" aria-autocomplete="list" aria-label="Jump to park, city, country, or coordinates"
                 class="explore-place-input"
-                placeholder="🌍 Jump to park, city, country"
+                placeholder="🌍 Jump to park, city, or coordinates (lat, lon)"
                 autocomplete="off"
               />
               <button class="btn btn-sm" id="btn-explore-place-go" type="button" title="Jump Explore map to this location">Go</button>
@@ -1704,6 +1704,7 @@
     <button type="button" class="ctx-item" data-act="reset-view">🌐 Reset View (Globe)</button>
     <div class="ctx-sep"></div>
     <button type="button" class="ctx-item" data-act="explore-here">🧭 Explore This Spot</button>
+    <button type="button" class="ctx-item" data-act="drop-pin">📍 Drop Pin Here…</button>
     <button type="button" class="ctx-item" data-act="plan-here">🗺 Plan Here (Create Trip)</button>
     <button type="button" class="ctx-item" data-act="plan-existing">🧳 Add Area to Existing Trip</button>
     <button type="button" class="ctx-item" data-act="copy-coords">📍 Copy Coordinates</button>
@@ -1713,6 +1714,41 @@
 
   <!-- TRIP PLANNING MAP RIGHT-CLICK CONTEXT MENU -->
   <div id="trip-map-context-menu" class="map-context-menu hidden" role="menu" aria-label="Trip planning map actions"></div>
+
+  <!-- DROP / EDIT PIN MODAL -->
+  <div id="pin-modal" class="modal-backdrop hidden">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="pin-modal-title" tabindex="-1" style="max-width:440px;">
+      <div class="modal-header">
+        <h3 id="pin-modal-title">📍 Drop Pin</h3>
+        <button class="btn btn-sm btn-ghost" id="btn-close-pin-modal" type="button" aria-label="Close dialog" title="Close (Esc)">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="field-label" for="pin-name-input">Pin Name <span style="color:#f87171;">*</span></label>
+        <input id="pin-name-input" type="text" maxlength="140" placeholder="e.g. Trailhead Parking, Waterfall Overlook, Camp 1" required />
+        <div class="pin-coords-row">
+          <div>
+            <label class="field-label" for="pin-lat-input">Latitude</label>
+            <input id="pin-lat-input" type="text" inputmode="decimal" placeholder="33.51420" />
+          </div>
+          <div>
+            <label class="field-label" for="pin-lon-input">Longitude</label>
+            <input id="pin-lon-input" type="text" inputmode="decimal" placeholder="-112.01230" />
+          </div>
+        </div>
+        <div class="muted small" style="margin-top:4px;">Tip: paste <code>lat, lon</code> into Latitude to fill both, or drag any pin on the map to move it.</div>
+        <label class="field-label" for="pin-notes-input" style="margin-top:10px;">Notes (optional)</label>
+        <textarea id="pin-notes-input" rows="2" maxlength="2000" placeholder="Parking info, water source, campsite details…"></textarea>
+        <label id="pin-add-to-trip-wrap" class="checkbox-inline hidden" style="margin-top:10px;">
+          <input type="checkbox" id="pin-add-to-trip" checked /> Add this pin to current trip plan
+        </label>
+        <div id="pin-modal-error" class="small hidden" style="color:#f87171;margin-top:8px;"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" id="btn-pin-cancel" type="button">Cancel</button>
+        <button class="btn btn-primary" id="btn-pin-save" type="button">Save Pin</button>
+      </div>
+    </div>
+  </div>
 
   <!-- STRAVA IMPORT MODAL -->
   <div id="strava-sync-modal" class="modal-backdrop hidden">

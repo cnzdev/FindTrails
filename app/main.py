@@ -26,7 +26,9 @@ from app.database import (
     get_trail_by_id,
     get_trails_by_ids,
     init_db,
+    insert_trail,
     list_trails,
+    update_pin_trail,
     update_trail_meta,
 )
 from app.devices import (
@@ -937,12 +939,22 @@ def api_trails_geojson(
     point_features: list[dict[str, Any]] = []
     line_features: list[dict[str, Any]] = []
     for t in trails:
-        # Slim props (audited consumers): paint needs the device flag,
+        # Slim props (audited consumers): paint needs the device/pin flag,
         # labels need name, selection/filtering need id. Popup/hover
         # stats (country/state/distance/elevation/route_type/difficulty/
         # activities/gpx_date/start) resolve client-side from the list
         # payload, which is a superset of the rendered (filtered) ids.
-        device = {"device": 1} if str(t["source"] or "").startswith("device") else {}
+        src_low = str(t["source"] or "").lower()
+        device = {"device": 1} if src_low.startswith("device") else {}
+        is_pin = src_low == "pin"
+        if is_pin:
+            point_features.append({
+                "type": "Feature", "id": t["id"],
+                "geometry": {"type": "Point",
+                             "coordinates": [t["center_lon"], t["center_lat"]]},
+                "properties": {"id": t["id"], "name": t["name"], "pin": 1},
+            })
+            continue
         point_features.append({
             "type": "Feature", "id": t["id"],
             "geometry": {"type": "Point",
@@ -3265,10 +3277,142 @@ _UI_STATE_LOCK = threading.Lock()
 _GEOCODE_CACHE: BoundedTTLCache = BoundedTTLCache(maxsize=256, ttl_seconds=None)
 
 
+def _parse_direct_coordinates(raw: str) -> tuple[float, float] | None:
+    """Parse pasted coordinates in Decimal Degrees, DM, or DMS formats.
+
+    Examples:
+      33.5142, -112.0123
+      33.5142 -112.0123
+      33.5142° N, 112.0123° W
+      N33.5142 W112.0123
+      33°30'51.1"N 112°00'44.3"W
+      33° 30.85' N, 112° 00.74' W
+    """
+    import re
+
+    s = str(raw or "").strip()
+    if not s or len(s) > 120:
+        return None
+    # Strip optional "lat:" / "lon:" / "lng:" labels and outer parentheses
+    cleaned = re.sub(r"\b(?:lat(?:itude)?|lon(?:gitude)?|lng)\s*[:=]\s*", "", s, flags=re.IGNORECASE)
+    cleaned = cleaned.strip().strip("()[]")
+
+    # 1. DMS: 33°30'51.1"N 112°00'44.3"W (or spaces instead of symbols)
+    dms_re = re.compile(
+        r"""^\s*([NS])?\s*([+-]?\d{1,2})\s*[°d:\s]\s*(\d{1,2})\s*['m′:\s]\s*(\d{1,2}(?:\.\d+)?)\s*(?:["s″])?\s*([NS])?"""
+        r"""\s*[,;/\s]+\s*"""
+        r"""([EW])?\s*([+-]?\d{1,3})\s*[°d:\s]\s*(\d{1,2})\s*['m′:\s]\s*(\d{1,2}(?:\.\d+)?)\s*(?:["s″])?\s*([EW])?\s*$""",
+        re.IGNORECASE,
+    )
+    m = dms_re.match(cleaned)
+    if m:
+        ns1, d1, m1, s1, ns2, ew1, d2, m2, s2, ew2 = m.groups()
+        d1f, m1f, s1f = float(d1), float(m1), float(s1)
+        d2f, m2f, s2f = float(d2), float(m2), float(s2)
+        if m1f >= 60 or s1f >= 60 or m2f >= 60 or s2f >= 60:
+            return None
+        lat = abs(d1f) + m1f / 60.0 + s1f / 3600.0
+        lon = abs(d2f) + m2f / 60.0 + s2f / 3600.0
+        ns = (ns1 or ns2 or "").upper()
+        ew = (ew1 or ew2 or "").upper()
+        if ns == "S" or d1.startswith("-"):
+            lat = -lat
+        if ew == "W" or d2.startswith("-"):
+            lon = -lon
+        if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+            return round(lat, 6), round(lon, 6)
+        return None
+
+    # 2. Degrees + decimal minutes (DM): 33° 30.85' N, 112° 00.74' W
+    dm_re = re.compile(
+        r"""^\s*([NS])?\s*([+-]?\d{1,2})\s*[°d]\s*(\d{1,2}(?:\.\d+)?)\s*['m′]?\s*([NS])?"""
+        r"""\s*[,;/\s]+\s*"""
+        r"""([EW])?\s*([+-]?\d{1,3})\s*[°d]\s*(\d{1,2}(?:\.\d+)?)\s*['m′]?\s*([EW])?\s*$""",
+        re.IGNORECASE,
+    )
+    m = dm_re.match(cleaned)
+    if m:
+        ns1, d1, m1, ns2, ew1, d2, m2, ew2 = m.groups()
+        d1f, m1f = float(d1), float(m1)
+        d2f, m2f = float(d2), float(m2)
+        if m1f >= 60 or m2f >= 60:
+            return None
+        lat = abs(d1f) + m1f / 60.0
+        lon = abs(d2f) + m2f / 60.0
+        ns = (ns1 or ns2 or "").upper()
+        ew = (ew1 or ew2 or "").upper()
+        if ns == "S" or d1.startswith("-"):
+            lat = -lat
+        if ew == "W" or d2.startswith("-"):
+            lon = -lon
+        if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+            return round(lat, 6), round(lon, 6)
+        return None
+
+    # 3. Decimal degrees: 33.5142, -112.0123 | 33.5142 -112.0123 | 33.5142°N 112.0123°W
+    dd_re = re.compile(
+        r"""^\s*([NS])?\s*([+-]?\d{1,2}(?:\.\d+)?)\s*°?\s*([NS])?"""
+        r"""\s*[,;/\s]+\s*"""
+        r"""([EW])?\s*([+-]?\d{1,3}(?:\.\d+)?)\s*°?\s*([EW])?\s*$""",
+        re.IGNORECASE,
+    )
+    m = dd_re.match(cleaned)
+    if m:
+        ns1, v1, ns2, ew1, v2, ew2 = m.groups()
+        # Require at least one decimal point or cardinal direction so bare integers like "10 20" aren't treated as coords
+        if "." not in v1 and "." not in v2 and not (ns1 or ns2 or ew1 or ew2):
+            return None
+        lat = float(v1)
+        lon = float(v2)
+        ns = (ns1 or ns2 or "").upper()
+        ew = (ew1 or ew2 or "").upper()
+        if ns == "S":
+            lat = -abs(lat)
+        elif ns == "N":
+            lat = abs(lat)
+        if ew == "W":
+            lon = -abs(lon)
+        elif ew == "E":
+            lon = abs(lon)
+        if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+            return round(lat, 6), round(lon, 6)
+    return None
+
+
 @app.get("/api/geocode")
 async def api_geocode(q: str = Query(..., min_length=2, max_length=120)) -> dict[str, Any]:
     import time
+    from app.geocoder import reverse_geocode_offline
     from app.http_client import get_async_client
+
+    direct_coords = _parse_direct_coordinates(q)
+    if direct_coords is not None:
+        lat, lon = direct_coords
+        country, state = reverse_geocode_offline(lat, lon)
+        loc_parts = [p for p in (state, country) if p and p.lower() != "unknown"]
+        loc_str = ", ".join(loc_parts)
+        coord_label = f"{lat:.5f}, {lon:.5f}"
+        pad_lat = 0.006
+        pad_lon = 0.008
+        return {
+            "query": q,
+            "results": [
+                {
+                    "name": coord_label,
+                    "display_name": f"{coord_label} • {loc_str}" if loc_str else coord_label,
+                    "type": "coordinates",
+                    "is_coordinates": True,
+                    "lat": round(lat, 6),
+                    "lon": round(lon, 6),
+                    "bbox": [
+                        round(lon - pad_lon, 6),
+                        round(lat - pad_lat, 6),
+                        round(lon + pad_lon, 6),
+                        round(lat + pad_lat, 6),
+                    ],
+                }
+            ],
+        }
 
     key = q.strip().lower()
     now = time.monotonic()
@@ -3320,6 +3464,170 @@ async def api_geocode(q: str = Query(..., min_length=2, max_length=120)) -> dict
 
     _GEOCODE_CACHE[key] = (now, results)
     return {"query": q, "results": results}
+
+
+class PinCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=140)
+    lat: float = Field(..., ge=-90.0, le=90.0)
+    lon: float = Field(..., ge=-180.0, le=180.0)
+    notes: str = Field(default="", max_length=2000)
+
+    @field_validator("name")
+    @classmethod
+    def _strip_name(cls, v: str) -> str:
+        s = str(v or "").strip()
+        if not s:
+            raise ValueError("Pin name is required.")
+        return s
+
+
+class PinUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=140)
+    lat: float | None = Field(default=None, ge=-90.0, le=90.0)
+    lon: float | None = Field(default=None, ge=-180.0, le=180.0)
+    notes: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("name")
+    @classmethod
+    def _strip_name(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        s = str(v).strip()
+        if not s:
+            raise ValueError("Pin name cannot be blank.")
+        return s
+
+
+def _build_pin_gpx_bytes(name: str, lat: float, lon: float, notes: str = "") -> bytes:
+    import gpxpy.gpx
+
+    gpx = gpxpy.gpx.GPX()
+    gpx.creator = "FindTrails"
+    gpx.name = name
+    gpx.waypoints.append(
+        gpxpy.gpx.GPXWaypoint(
+            latitude=round(float(lat), 6),
+            longitude=round(float(lon), 6),
+            name=name,
+            symbol="Pin, Red",
+            description=(notes or "").strip() or None,
+        )
+    )
+    return gpx.to_xml().encode("utf-8")
+
+
+@app.post("/api/pins")
+def api_create_pin(req: PinCreateRequest) -> dict[str, Any]:
+    from app.geocoder import reverse_geocode_offline, sanitize_fs_name
+
+    lat = round(float(req.lat), 6)
+    lon = round(float(req.lon), 6)
+    name = req.name.strip()
+    notes = (req.notes or "").strip()
+    country, state = reverse_geocode_offline(lat, lon)
+
+    gpx_bytes = _build_pin_gpx_bytes(name, lat, lon, notes)
+    sha = hashlib.sha256(gpx_bytes).hexdigest()
+    # Ensure uniqueness even if user drops a second pin with identical coords/name
+    import time as _time
+    unique_sha = hashlib.sha256(f"pin:{sha}:{_time.time_ns()}".encode()).hexdigest()
+
+    settings = load_settings()
+    pins_dir = Path(settings.trails_dir).expanduser().resolve() / "Pins"
+    pins_dir.mkdir(parents=True, exist_ok=True)
+    safe = sanitize_fs_name(name) or "pin"
+    fname = f"{safe}_{unique_sha[:8]}.gpx"
+    fpath = pins_dir / fname
+    fpath.write_bytes(gpx_bytes)
+
+    geojson_str = json.dumps({"type": "Point", "coordinates": [lon, lat]})
+    record = {
+        "name": name,
+        "filename": fname,
+        "file_path": str(fpath),
+        "country": country,
+        "state": state,
+        "source": "pin",
+        "source_id": f"pin:{unique_sha[:16]}",
+        "source_url": None,
+        "sha256": unique_sha,
+        "distance_km": 0.0,
+        "elevation_gain_m": 0.0,
+        "elevation_loss_m": 0.0,
+        "route_type": "Pin",
+        "difficulty": "",
+        "activities": [],
+        "gpx_date": "",
+        "notes": notes,
+        "min_lat": lat,
+        "max_lat": lat,
+        "min_lon": lon,
+        "max_lon": lon,
+        "center_lat": lat,
+        "center_lon": lon,
+        "start_lat": lat,
+        "start_lon": lon,
+        "end_lat": lat,
+        "end_lon": lon,
+        "point_count": 1,
+        "is_custom": True,
+        "geojson": geojson_str,
+    }
+    saved = insert_trail(record)
+    _GEOJSON_RESPONSE_CACHE.clear()
+    return {"pin": saved}
+
+
+@app.patch("/api/pins/{pin_id}")
+def api_update_pin(pin_id: int, req: PinUpdateRequest) -> dict[str, Any]:
+    from app.geocoder import reverse_geocode_offline
+
+    existing = get_trail_by_id(pin_id, include_geojson=False)
+    if not existing or str(existing.get("source") or "").lower() != "pin":
+        raise HTTPException(status_code=404, detail="Pin not found")
+
+    new_name = req.name.strip() if req.name is not None else str(existing["name"])
+    new_notes = req.notes.strip() if req.notes is not None else str(existing.get("notes") or "")
+    old_lat = float(existing["center_lat"])
+    old_lon = float(existing["center_lon"])
+    new_lat = round(float(req.lat), 6) if req.lat is not None else old_lat
+    new_lon = round(float(req.lon), 6) if req.lon is not None else old_lon
+    moved = abs(new_lat - old_lat) > 1e-6 or abs(new_lon - old_lon) > 1e-6
+
+    country, state = (
+        reverse_geocode_offline(new_lat, new_lon)
+        if moved
+        else (str(existing.get("country") or "Unknown"), str(existing.get("state") or "Unknown"))
+    )
+
+    gpx_bytes = _build_pin_gpx_bytes(new_name, new_lat, new_lon, new_notes)
+    import time as _time
+    unique_sha = hashlib.sha256(f"pin:{pin_id}:{hashlib.sha256(gpx_bytes).hexdigest()}:{_time.time_ns()}".encode()).hexdigest()
+    fp = existing.get("file_path")
+    if fp:
+        try:
+            Path(fp).parent.mkdir(parents=True, exist_ok=True)
+            Path(fp).write_bytes(gpx_bytes)
+        except OSError:
+            pass
+
+    geojson_str = json.dumps({"type": "Point", "coordinates": [new_lon, new_lat]})
+    updated = update_pin_trail(
+        pin_id,
+        name=new_name,
+        notes=new_notes,
+        lat=new_lat,
+        lon=new_lon,
+        country=country,
+        state=state,
+        sha256=unique_sha,
+        geojson=geojson_str,
+        invalidate_adjacent_connectors=moved,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="Pin not found")
+    _GEOJSON_RESPONSE_CACHE.clear()
+    return {"pin": updated, "moved": moved}
 
 
 @app.get("/api/ui-state")

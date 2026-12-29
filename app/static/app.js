@@ -270,6 +270,16 @@ document.addEventListener("click", (event) => {
     case "zoom-trail": window.zoomToTrail(id); break;
     case "open-send": stop(); window.openSendModal(id); break;
     case "open-editor": stop(); window.openGpxEditor(id); break;
+    case "edit-pin": stop(); window.openEditPinModal(id); break;
+    case "drop-pin-at": {
+      stop();
+      const plat = Number(el.dataset.lat);
+      const plon = Number(el.dataset.lon);
+      if (Number.isFinite(plat) && Number.isFinite(plon)) {
+        window.openPinModal({ mode: "create", lat: plat, lon: plon });
+      }
+      break;
+    }
     case "reveal": stop(); window.revealTrail(id); break;
     case "open-share": stop(); window.openTrailShareMenu(el, id); break;
     case "delete-trail": window.deleteTrail(id); break;
@@ -1414,7 +1424,7 @@ function initMap() {
       id: "unclustered-point",
       type: "circle",
       source: "trail-points",
-      filter: ["!", ["has", "point_count"]],
+      filter: ["all", ["!", ["has", "point_count"]], ["!=", ["get", "pin"], 1]],
       paint: {
         "circle-color": [
           "case",
@@ -1425,6 +1435,40 @@ function initMap() {
         "circle-radius": 6.5,
         "circle-stroke-width": 2,
         "circle-stroke-color": "#0f1419",
+      },
+    });
+
+    map.addSource("trail-pins", {
+      type: "geojson",
+      data: { type: "FeatureCollection", features: [] },
+    });
+    map.addLayer({
+      id: "trail-pins-layer",
+      type: "circle",
+      source: "trail-pins",
+      paint: {
+        "circle-color": "#f43f5e",
+        "circle-radius": 8.5,
+        "circle-stroke-width": 2.5,
+        "circle-stroke-color": "#ffffff",
+      },
+    });
+    map.addLayer({
+      id: "trail-pins-label",
+      type: "symbol",
+      source: "trail-pins",
+      layout: {
+        "text-field": ["concat", "📍 ", ["get", "name"]],
+        "text-font": ["Noto Sans Regular"],
+        "text-size": 11.5,
+        "text-offset": [0, -1.35],
+        "text-anchor": "bottom",
+        "text-max-width": 16,
+      },
+      paint: {
+        "text-color": "#ffe4e6",
+        "text-halo-color": "#0b1116",
+        "text-halo-width": 2.0,
       },
     });
 
@@ -1542,9 +1586,19 @@ function initMap() {
       showTrailPopup(f.properties, e.lngLat);
     };
     map.on("click", "unclustered-point", openPopupForFeature);
+    map.on("click", "trail-pins-layer", (e) => {
+      if (Date.now() < _suppressPinClickUntil) return;
+      const f = e.features && e.features[0];
+      if (!f) return;
+      const pid = Number(f.properties?.id);
+      const pinObj = (state.trails || []).find((t) => Number(t.id) === pid);
+      if (pinObj) showPinPopup(map, pinObj, e.lngLat);
+    });
     map.on("click", "trail-lines-layer", openPopupForFeature);
     map.on("click", "trail-lines-unnamed-layer", openPopupForFeature);
     map.on("click", "trail-lines-labels", openPopupForFeature);
+
+    _attachPinDragHandlers(map, { layerId: "trail-pins-layer", sourceId: "trail-pins" });
 
     const _onTrailLineMove = (e) => {
       showHoverTooltip(e);
@@ -1562,7 +1616,7 @@ function initMap() {
     map.on("mouseleave", "trail-lines-layer", _onTrailLineLeave);
     map.on("mouseleave", "trail-lines-unnamed-layer", _onTrailLineLeave);
 
-    ["clusters", "cluster-count", "unclustered-point", "trail-lines-layer", "trail-lines-unnamed-layer"].forEach((layer) => {
+    ["clusters", "cluster-count", "unclustered-point", "trail-pins-layer", "trail-lines-layer", "trail-lines-unnamed-layer"].forEach((layer) => {
       map.on("mouseenter", layer, () => (map.getCanvas().style.cursor = "pointer"));
       map.on("mouseleave", layer, () => (map.getCanvas().style.cursor = ""));
     });
@@ -2405,6 +2459,7 @@ function _applyLibraryGeometry(listTrails) {
     type: "FeatureCollection",
     features: (fc?.features || [])
       .filter((f) => byId.has(Number(f.properties?.id)))
+      .filter((f) => !(decorateLines === false && f.properties?.pin === 1))
       .map((f) => {
         if (!decorateLines) return f;
         const t = byId.get(Number(f.properties?.id));
@@ -2414,6 +2469,18 @@ function _applyLibraryGeometry(listTrails) {
   });
   state.map.getSource("trail-points").setData(filterFc(_libraryGeoCache.points));
   state.map.getSource("trail-lines").setData(filterFc(_libraryGeoCache.lines, true));
+  const pinFeatures = (listTrails || [])
+    .filter((t) => _isPinTrail(t) && t.start_lat != null && t.start_lon != null)
+    .map((t) => ({
+      type: "Feature",
+      id: Number(t.id),
+      geometry: { type: "Point", coordinates: [Number(t.start_lon), Number(t.start_lat)] },
+      properties: { id: Number(t.id), name: t.name, pin: 1 },
+    }));
+  if (state.map.getSource("trail-pins")) {
+    state.map.getSource("trail-pins").setData({ type: "FeatureCollection", features: pinFeatures });
+  }
+  renderExplorePinsLayer();
   updateSelectedTrailStyle();
 }
 
@@ -2882,7 +2949,11 @@ function getFilteredLibraryTrails() {
 
 let _libListShowAll = false;
 const LIB_LIST_CAP = 300;
-const _libSidebarCollapsed = { trips: false, library: false };
+const _libSidebarCollapsed = { trips: false, pins: false, library: false };
+
+function _isPinTrail(t) {
+  return Boolean(t && String(t.source || "").trim().toLowerCase() === "pin");
+}
 
 function _isLibraryTripTrail(t) {
   if (!t) return false;
@@ -2947,6 +3018,38 @@ function _renderLibraryTrailItemHtml(t, sortMode) {
 `;
 }
 
+function _renderLibraryPinItemHtml(t, sortMode) {
+  const tripNames = (typeof tripsState !== "undefined" && tripsState.memberships?.[String(t.id)]) || [];
+  const latStr = Number.isFinite(Number(t.start_lat)) ? Number(t.start_lat).toFixed(5) : "—";
+  const lonStr = Number.isFinite(Number(t.start_lon)) ? Number(t.start_lon).toFixed(5) : "—";
+  const showAddedDate = (sortMode === "added_desc" || sortMode === "added_asc") && t.created_at;
+  const fmt = preferredExportFmt();
+  return `
+  <div class="trail-item custom-trail ${state.selectedTrailId === t.id ? "selected" : ""}" data-id="${t.id}" tabindex="0" role="button" aria-label="${escapeHtml(t.name)} — show pin on map" aria-pressed="${state.selectedTrailId === t.id}">
+    <div class="trail-item-title">
+      <span class="trail-item-title-text">📍 ${escapeHtml(t.name)}</span>
+    </div>
+    <div class="trail-item-meta">
+      <span>${escapeHtml(t.country)} / ${escapeHtml(t.state)}</span>
+      <span class="muted small">${latStr}, ${lonStr}</span>
+    </div>
+    <div class="trail-item-stats">
+      <span class="mini-tag pin-badge">📍 Pin</span>
+      ${tripNames.length ? `<span class="mini-tag trip-badge" title="Used in trip: ${escapeHtml(tripNames.join(", "))}">🧳 Used in: ${escapeHtml(tripNames.join(", "))}</span>` : ""}
+      ${t.notes ? `<span class="muted small">${escapeHtml(t.notes.slice(0, 70))}${t.notes.length > 70 ? "…" : ""}</span>` : ""}
+      ${showAddedDate ? `<span class="muted" title="Added to library: ${escapeHtml(t.created_at)}">📥 ${escapeHtml(_fmtAddedDateShort(t.created_at))}</span>` : ""}
+    </div>
+    <div class="trail-item-actions">
+      <a class="btn btn-sm" href="/api/trails/${Number(t.id)}/download?fmt=${encodeURIComponent(fmt)}" style="text-decoration:none;" data-action="stop">↓ ${fmt.toUpperCase()}</a>
+      <button class="btn btn-sm btn-primary" type="button" data-action="edit-pin" data-id="${Number(t.id)}" title="Edit pin name, notes, or coordinates">Edit / Move</button>
+      <a class="btn btn-sm btn-ghost" href="${drivingDirectionsUrl(t.start_lat, t.start_lon)}" target="_blank" rel="noopener" title="Driving directions to pin in Google Maps" style="text-decoration:none;" data-action="stop">${STEERING_WHEEL_SVG}</a>
+      ${globeButtonHtml(t.name, t.state, t.activities)}
+      <button class="btn btn-sm btn-ghost ${tripNames.length ? "btn-icon-trash-locked" : "btn-danger-ghost"} btn-icon-trash" type="button" ${tripNames.length ? "disabled" : ""} title="${escapeHtml(tripNames.length ? `Used in trip: ${tripNames.join(", ")} — delete that trip in My Trips first to delete this pin` : "Delete pin from library")}" aria-label="${escapeHtml(tripNames.length ? `Cannot delete ${t.name} while used in trip ${tripNames.join(", ")}` : `Delete ${t.name}`)}" data-action="open-delete" data-id="${Number(t.id)}">${TRASH_ICON_SVG}</button>
+    </div>
+  </div>
+`;
+}
+
 let _libFocusKey = null;
 function renderTrailList() {
   _updateDifficultyCounts("#library-diff-chips", (state.trails || []).map((t) => t.difficulty));
@@ -2974,20 +3077,23 @@ function renderTrailList() {
 
   const sortMode = document.getElementById("lib-sort")?.value || "location";
   const tripGroupAll = [];
+  const pinGroupAll = [];
   const trailGroupAll = [];
   for (const t of visibleAll) {
     if (_isLibraryTripTrail(t)) tripGroupAll.push(t);
+    else if (_isPinTrail(t)) pinGroupAll.push(t);
     else trailGroupAll.push(t);
   }
 
-  const renderLibSection = (key, title, icon, items, { cap = null, emptyHint = "" } = {}) => {
+  const renderLibSection = (key, title, icon, items, { cap = null, emptyHint = "", renderItem = null } = {}) => {
     const collapsed = !!_libSidebarCollapsed[key];
     const shown = !_libListShowAll && cap != null ? items.slice(0, cap) : items;
     const isEmpty = items.length === 0;
+    const itemFn = renderItem || ((t) => _renderLibraryTrailItemHtml(t, sortMode));
     const bodyHtml = collapsed || isEmpty
       ? ""
       : `<div class="lib-section-body">` +
-        shown.map((t) => _renderLibraryTrailItemHtml(t, sortMode)).join("") +
+        shown.map(itemFn).join("") +
         (items.length > shown.length
           ? `<div class="empty-state small">Showing ${shown.length} of ${items.length} trails. <button type="button" class="btn btn-sm" data-action="show-all-trails">Show all</button></div>`
           : "") +
@@ -3007,6 +3113,10 @@ function renderTrailList() {
   el.innerHTML =
     renderLibSection("trips", "My Trips", "🗺", tripGroupAll, {
       emptyHint: "No saved My Trips plans match the current filter",
+    }) +
+    renderLibSection("pins", "My Pins", "📍", pinGroupAll, {
+      emptyHint: "Right-click anywhere on a map to drop a saved pin",
+      renderItem: (t) => _renderLibraryPinItemHtml(t, sortMode),
     }) +
     renderLibSection("library", "My Trails", "★", trailGroupAll, {
       cap: LIB_LIST_CAP,
@@ -3203,6 +3313,16 @@ window.zoomToTrail = (id) => {
   renderTrailList();
   updateSelectedTrailStyle();
   clearSelectedTrailCallout();
+  if (_isPinTrail(t)) {
+    state.map.easeTo({
+      center: [Number(t.start_lon), Number(t.start_lat)],
+      zoom: Math.max(14.5, state.map.getZoom()),
+      pitch: state.isTerrain3D ? 55 : 0,
+      duration: motionDuration(450),
+    });
+    showPinPopup(state.map, t, { lng: Number(t.start_lon), lat: Number(t.start_lat) });
+    return;
+  }
   const bounds = [
     [t.min_lon, t.min_lat],
     [t.max_lon, t.max_lat],
@@ -5777,7 +5897,7 @@ function estimatedDifficultyBadgeHtml(t) {
   return `<span title="${tip}" style="display:inline-block;padding:0 5px;margin-left:4px;border-radius:4px;font-size:11.5px;font-weight:600;background:${bg};color:${fg};border:1px dashed ${bd};vertical-align:middle;">${sym}${escapeHtml(est.label)}</span>`;
 }
 
-const _exploreSidebarCollapsed = { trips: false, library: false, other: false };
+const _exploreSidebarCollapsed = { trips: false, pins: false, library: false, other: false };
 
 function _resolveExploreLibraryTrail(p) {
   if (!p) return null;
@@ -5888,6 +6008,7 @@ function renderExploreSidebarList(decorated) {
   }
 
   const tripsItems = [];
+  const pinItems = [];
   const libraryItems = [];
   const otherItems = [];
   for (const f of decorated) {
@@ -5897,22 +6018,59 @@ function renderExploreSidebarList(decorated) {
     const tripNames = _exploreTripNamesForFeature(p);
     if (isSavedTripPlan) {
       tripsItems.push({ f, tripNames });
+    } else if (_isPinTrail(lib)) {
+      pinItems.push({ f, tripNames });
     } else if (p.already_downloaded || p.library_id != null || p.source === "library" || lib) {
       libraryItems.push({ f, tripNames });
     } else {
       otherItems.push({ f, tripNames: [] });
     }
   }
+  // Also include saved My Pins inside the current Explore viewport
+  const _expBounds = exploreMap && exploreMapLoaded ? exploreMap.getBounds() : null;
+  const _expPinRows = (state.trails || []).filter((t) => {
+    if (!_isPinTrail(t) || t.start_lat == null || t.start_lon == null) return false;
+    if (_expBounds) {
+      const la = Number(t.start_lat);
+      const lo = Number(t.start_lon);
+      if (la < _expBounds.getSouth() || la > _expBounds.getNorth() || lo < _expBounds.getWest() || lo > _expBounds.getEast()) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  const _renderExplorePinRowHtml = (t) => {
+    const tripNames = (typeof tripsState !== "undefined" && tripsState.memberships?.[String(t.id)]) || [];
+    const lockedByTrip = tripNames.length > 0;
+    const delTitle = lockedByTrip
+      ? `Used in trip: ${tripNames.join(", ")} — delete that trip in My Trips first to delete this pin`
+      : `Delete "${t.name || "pin"}" from My Pins`;
+    return `
+      <div class="explore-trail-row" data-pin-id="${Number(t.id)}" style="cursor:pointer;">
+        <span class="explore-num-badge" style="background:#f43f5e;color:#ffffff;">📍</span>
+        <div class="explore-row-main">
+          <div class="explore-row-name">${escapeHtml(t.name)}</div>
+          <div class="explore-row-meta">
+            <span>${Number(t.start_lat).toFixed(5)}, ${Number(t.start_lon).toFixed(5)}</span>
+            <span class="mini-tag pin-badge">Pin</span>
+            ${tripNames.length ? `<span class="mini-tag trip-badge">🧳 Used in: ${escapeHtml(tripNames.join(", "))}</span>` : ""}
+          </div>
+        </div>
+        <button class="btn btn-sm btn-ghost" type="button" data-action="edit-pin" data-id="${Number(t.id)}" title="Edit or move pin">Edit</button>
+        <button class="btn btn-sm btn-ghost ${lockedByTrip ? "btn-icon-trash-locked" : "btn-danger-ghost"} explore-row-del-btn btn-icon-trash" type="button" ${lockedByTrip ? "disabled" : ""} title="${escapeHtml(delTitle)}" aria-label="${escapeHtml(delTitle)}" data-action="open-delete" data-id="${Number(t.id)}">${TRASH_ICON_SVG}</button>
+      </div>`;
+  };
 
   const OTHER_CAP = 300;
-  const renderSection = (key, title, icon, items, { cap = null, emptyHint = "", allowDelete = false } = {}) => {
+  const renderSection = (key, title, icon, items, { cap = null, emptyHint = "", allowDelete = false, customRenderer = null } = {}) => {
     const collapsed = !!_exploreSidebarCollapsed[key];
     const shown = cap != null ? items.slice(0, cap) : items;
     const isEmpty = items.length === 0;
     const bodyHtml = collapsed || isEmpty
       ? ""
       : `<div class="explore-section-body">` +
-        shown.map(({ f, tripNames }) => _exploreTrailRowHtml(f, tripNames, { allowDelete })).join("") +
+        shown.map((item) => (customRenderer ? customRenderer(item) : _exploreTrailRowHtml(item.f, item.tripNames, { allowDelete }))).join("") +
         (items.length > shown.length
           ? `<div class="empty-state small">Showing ${shown.length} of ${items.length} trails — zoom in or filter to narrow the list.</div>`
           : "") +
@@ -5934,6 +6092,10 @@ function renderExploreSidebarList(decorated) {
       emptyHint: "No saved My Trips plans in this view",
       allowDelete: true,
     }) +
+    renderSection("pins", "My Pins", "📍", _expPinRows, {
+      emptyHint: "Right-click anywhere on the map to drop a saved pin",
+      customRenderer: _renderExplorePinRowHtml,
+    }) +
     renderSection("library", "My Trails", "★", libraryItems, {
       emptyHint: "No other My Trails library tracks in this view",
       allowDelete: true,
@@ -5948,11 +6110,23 @@ function renderExploreSidebarList(decorated) {
 if (_exploreTrailListEl) {
   _exploreTrailListEl.addEventListener("click", (e) => {
     const toggleBtn = e.target.closest("[data-explore-section-toggle]");
-    if (!toggleBtn) return;
-    const key = toggleBtn.dataset.exploreSectionToggle;
-    if (!key || !(key in _exploreSidebarCollapsed)) return;
-    _exploreSidebarCollapsed[key] = !_exploreSidebarCollapsed[key];
-    if (exploreMapLoaded) renderExploreLayer();
+    if (toggleBtn) {
+      const key = toggleBtn.dataset.exploreSectionToggle;
+      if (!key || !(key in _exploreSidebarCollapsed)) return;
+      _exploreSidebarCollapsed[key] = !_exploreSidebarCollapsed[key];
+      if (exploreMapLoaded) renderExploreLayer();
+      return;
+    }
+    const pinRow = e.target.closest("[data-pin-id]");
+    if (pinRow && !e.target.closest("button, a")) {
+      const pid = Number(pinRow.dataset.pinId);
+      const pinObj = (state.trails || []).find((t) => Number(t.id) === pid);
+      if (pinObj && exploreMap && exploreMapLoaded) {
+        const lngLat = { lng: Number(pinObj.start_lon), lat: Number(pinObj.start_lat) };
+        exploreMap.easeTo({ center: [lngLat.lng, lngLat.lat], zoom: Math.max(14, exploreMap.getZoom()), duration: motionDuration(450) });
+        showPinPopup(exploreMap, pinObj, lngLat);
+      }
+    }
   });
 }
 
@@ -7263,6 +7437,50 @@ function ensureExploreMap() {
       },
     });
 
+    exploreMap.addSource("explore-pins", {
+      type: "geojson",
+      data: { type: "FeatureCollection", features: [] },
+    });
+    exploreMap.addLayer({
+      id: "explore-pins-layer",
+      type: "circle",
+      source: "explore-pins",
+      paint: {
+        "circle-color": "#f43f5e",
+        "circle-radius": 8.5,
+        "circle-stroke-width": 2.5,
+        "circle-stroke-color": "#ffffff",
+      },
+    });
+    exploreMap.addLayer({
+      id: "explore-pins-label",
+      type: "symbol",
+      source: "explore-pins",
+      layout: {
+        "text-field": ["concat", "📍 ", ["get", "name"]],
+        "text-font": ["Noto Sans Regular"],
+        "text-size": 11.5,
+        "text-offset": [0, -1.35],
+        "text-anchor": "bottom",
+        "text-max-width": 16,
+      },
+      paint: {
+        "text-color": "#ffe4e6",
+        "text-halo-color": "#0b1116",
+        "text-halo-width": 2.0,
+      },
+    });
+    _attachPinDragHandlers(exploreMap, { layerId: "explore-pins-layer", sourceId: "explore-pins" });
+    exploreMap.on("click", "explore-pins-layer", (e) => {
+      if (Date.now() < _suppressPinClickUntil) return;
+      const f = e.features && e.features[0];
+      if (!f) return;
+      const pid = Number(f.properties?.id);
+      const pinObj = (state.trails || []).find((t) => Number(t.id) === pid);
+      if (pinObj) showPinPopup(exploreMap, pinObj, e.lngLat);
+    });
+    renderExplorePinsLayer();
+
     exploreMap.addSource("explore-elev-hover-dot", {
       type: "geojson",
       data: { type: "FeatureCollection", features: [] },
@@ -7502,6 +7720,29 @@ document.getElementById("explore-include-unnamed")?.addEventListener("change", (
     }
     const doFit = () => {
       try { exploreMap.stop(); } catch {}
+      if (place.is_coordinates && Number.isFinite(Number(place.lat)) && Number.isFinite(Number(place.lon))) {
+        const plat = Number(place.lat);
+        const plon = Number(place.lon);
+        exploreMap.easeTo({ center: [plon, plat], zoom: 15.2, duration: motionDuration(500) });
+        if (window._exploreCoordTargetMarker) {
+          try { window._exploreCoordTargetMarker.remove(); } catch {}
+        }
+        const popup = new maplibregl.Popup({ offset: 18, maxWidth: "280px" }).setHTML(
+          `<div class="popup-title">🎯 ${escapeHtml(place.name || `${plat.toFixed(5)}, ${plon.toFixed(5)}`)}</div>` +
+          `<div class="popup-loc">${escapeHtml(place.display_name || "")}</div>` +
+          `<div class="muted small" style="margin-top:4px;">Right-click here or click below to save a pin.</div>` +
+          `<div class="popup-actions" style="margin-top:6px;">` +
+          `<button class="btn btn-sm btn-primary" type="button" data-action="drop-pin-at" data-lat="${plat}" data-lon="${plon}">📍 Drop Pin Here</button>` +
+          `</div>`
+        );
+        window._exploreCoordTargetMarker = new maplibregl.Marker({ color: "#f43f5e" })
+          .setLngLat([plon, plat])
+          .setPopup(popup)
+          .addTo(exploreMap);
+        window._exploreCoordTargetMarker.togglePopup();
+        toast(`Jumped to coordinates ${plat.toFixed(5)}, ${plon.toFixed(5)} — right-click to drop a pin`, "ok");
+        return;
+      }
       exploreMap.fitBounds(
         [[west, south], [east, north]],
         { padding: { top: 145, left: 45, right: 45, bottom: 55 }, maxZoom: 12.6, duration: motionDuration(500) }
@@ -14862,6 +15103,8 @@ document.getElementById("map-context-menu").addEventListener("click", async (e) 
     } else {
       window.jumpToExploreAt(lngLat.lat, lngLat.lng, Math.max(12.2, m.getZoom()));
     }
+  } else if (act === "drop-pin") {
+    window.openPinModal({ mode: "create", lat: lngLat.lat, lon: lngLat.lng });
   } else if (act === "plan-here") {
     startPlanFromMapSpot({ mode, lngLat, attachExisting: false });
   } else if (act === "plan-existing") {
@@ -14885,10 +15128,303 @@ document.addEventListener("click", (e) => {
   if (!e.target.closest("#map-context-menu")) hideMapContextMenu();
 });
 
+/* ==================== SAVED PINS (DROP, DRAG-MOVE, EDIT COORDS) ==================== */
+let _suppressPinClickUntil = 0;
+let _pinModalState = null;
+
+function renderExplorePinsLayer() {
+  if (!exploreMap || !exploreMapLoaded || !exploreMap.getSource("explore-pins")) return;
+  const pinFeatures = (state.trails || [])
+    .filter((t) => _isPinTrail(t) && t.start_lat != null && t.start_lon != null)
+    .map((t) => ({
+      type: "Feature",
+      id: Number(t.id),
+      geometry: { type: "Point", coordinates: [Number(t.start_lon), Number(t.start_lat)] },
+      properties: { id: Number(t.id), name: t.name, pin: 1 },
+    }));
+  exploreMap.getSource("explore-pins").setData({ type: "FeatureCollection", features: pinFeatures });
+}
+
+function showPinPopup(targetMap, pinObj, lngLat) {
+  if (!targetMap || !pinObj) return;
+  const lat = Number(pinObj.start_lat ?? lngLat?.lat ?? 0);
+  const lon = Number(pinObj.start_lon ?? lngLat?.lng ?? 0);
+  const tripNames = (typeof tripsState !== "undefined" && tripsState.memberships?.[String(pinObj.id)]) || [];
+  const locked = tripNames.length > 0;
+  const delTitle = locked
+    ? `Used in trip: ${tripNames.join(", ")} — delete that trip in My Trips first to delete this pin`
+    : "Delete pin";
+  const html = `
+    <div class="popup-title">📍 ${escapeHtml(pinObj.name)}</div>
+    <div class="popup-loc">${escapeHtml(pinObj.state || "")}${pinObj.state && pinObj.country ? ", " : ""}${escapeHtml(pinObj.country || "")} • ${lat.toFixed(5)}, ${lon.toFixed(5)}</div>
+    ${pinObj.notes ? `<div class="popup-stats" style="margin-top:4px;">${escapeHtml(pinObj.notes)}</div>` : ""}
+    <div class="muted small" style="margin-top:4px;">Tip: drag this pin on the map to move it, or click Edit / Move.</div>
+    <div class="popup-actions" style="margin-top:6px;">
+      <button class="btn btn-sm btn-primary" type="button" data-action="edit-pin" data-id="${Number(pinObj.id)}">Edit / Move</button>
+      <a class="btn btn-sm" href="${drivingDirectionsUrl(lat, lon)}" target="_blank" rel="noopener" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
+      <button class="btn btn-sm ${locked ? "btn-ghost btn-icon-trash-locked" : "btn-danger"} btn-icon-trash" type="button" data-action="open-delete" data-id="${Number(pinObj.id)}" ${locked ? "disabled" : ""} title="${escapeHtml(delTitle)}" aria-label="${escapeHtml(delTitle)}">${TRASH_ICON_SVG}</button>
+    </div>`;
+  const pop = new maplibregl.Popup({ maxWidth: "320px" }).setLngLat([lon, lat]).setHTML(html).addTo(targetMap);
+  if (targetMap === state.map) {
+    if (state.activePopup) { try { state.activePopup.remove(); } catch {} }
+    state.activePopup = pop;
+  } else if (targetMap === exploreMap) {
+    if (exploreFocusPopup) { try { exploreFocusPopup.remove(); } catch {} }
+    exploreFocusPopup = pop;
+  } else if (targetMap === tripsState.map) {
+    if (tripsState.mapPopup) { try { tripsState.mapPopup.remove(); } catch {} }
+    tripsState.mapPopup = pop;
+  }
+}
+
+function _attachPinDragHandlers(targetMap, { layerId, sourceId, onMoved = null }) {
+  if (!targetMap) return;
+  let dragPinId = null;
+  let dragPinName = "";
+  let startScreen = null;
+  let didDrag = false;
+  let lastLngLat = null;
+
+  const updateLocalPin = (pinId, lng, lat) => {
+    const src = targetMap.getSource(sourceId);
+    if (!src) return;
+    const raw = src._data;
+    if (!raw || !Array.isArray(raw.features)) return;
+    const updated = {
+      type: "FeatureCollection",
+      features: raw.features.map((f) =>
+        Number(f.properties?.id) === Number(pinId)
+          ? { ...f, geometry: { type: "Point", coordinates: [lng, lat] } }
+          : f
+      ),
+    };
+    src.setData(updated);
+  };
+
+  const onMove = (e) => {
+    if (dragPinId == null) return;
+    const dx = e.point.x - startScreen.x;
+    const dy = e.point.y - startScreen.y;
+    if (!didDrag && Math.hypot(dx, dy) < 5) return;
+    didDrag = true;
+    lastLngLat = e.lngLat;
+    targetMap.getCanvas().style.cursor = "grabbing";
+    updateLocalPin(dragPinId, e.lngLat.lng, e.lngLat.lat);
+  };
+
+  const onUp = async () => {
+    if (dragPinId == null) return;
+    const pid = dragPinId;
+    const pname = dragPinName;
+    const moved = didDrag && lastLngLat != null;
+    const finalPt = lastLngLat;
+    dragPinId = null;
+    startScreen = null;
+    didDrag = false;
+    lastLngLat = null;
+    targetMap.off("mousemove", onMove);
+    targetMap.off("mouseup", onUp);
+    targetMap.getCanvas().style.cursor = "";
+    if (!moved || !finalPt) return;
+    _suppressPinClickUntil = Date.now() + 300;
+    try {
+      await api(`/api/pins/${pid}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lat: Number(finalPt.lat.toFixed(6)), lon: Number(finalPt.lng.toFixed(6)) }),
+      });
+      toast(`Moved pin "${pname}" to ${finalPt.lat.toFixed(5)}, ${finalPt.lng.toFixed(5)}`, "ok");
+      await refreshLibrary();
+      renderExplorePinsLayer();
+      if (typeof onMoved === "function") await onMoved(pid, finalPt);
+      if (tripsState.current && (tripsState.current.trails || []).some((m) => Number(m.id) === pid)) {
+        await openTrip(tripsState.current.id);
+      }
+    } catch (err) {
+      toast(err.message || "Failed to move pin", "err");
+      await refreshLibrary();
+      renderExplorePinsLayer();
+    }
+  };
+
+  targetMap.on("mousedown", layerId, (e) => {
+    if (e.originalEvent && e.originalEvent.button !== 0) return;
+    const f = e.features && e.features[0];
+    if (!f) return;
+    e.preventDefault();
+    dragPinId = Number(f.properties?.id);
+    dragPinName = String(f.properties?.name || "Pin");
+    startScreen = e.point;
+    didDrag = false;
+    lastLngLat = null;
+    targetMap.on("mousemove", onMove);
+    targetMap.on("mouseup", onUp);
+  });
+
+  targetMap.on("mouseenter", layerId, () => {
+    if (dragPinId == null) targetMap.getCanvas().style.cursor = "grab";
+  });
+  targetMap.on("mouseleave", layerId, () => {
+    if (dragPinId == null) targetMap.getCanvas().style.cursor = "";
+  });
+}
+
+function _closePinModal() {
+  const modal = document.getElementById("pin-modal");
+  if (modal) modal.classList.add("hidden");
+  _pinModalState = null;
+}
+
+window.openPinModal = function ({ mode = "create", pin = null, lat = 0, lon = 0, allowAddToTrip = false } = {}) {
+  const modal = document.getElementById("pin-modal");
+  if (!modal) return;
+  const titleEl = document.getElementById("pin-modal-title");
+  const nameEl = document.getElementById("pin-name-input");
+  const latEl = document.getElementById("pin-lat-input");
+  const lonEl = document.getElementById("pin-lon-input");
+  const notesEl = document.getElementById("pin-notes-input");
+  const errEl = document.getElementById("pin-modal-error");
+  const addWrap = document.getElementById("pin-add-to-trip-wrap");
+  const addChk = document.getElementById("pin-add-to-trip");
+  const saveBtn = document.getElementById("btn-pin-save");
+
+  _pinModalState = { mode, pin, allowAddToTrip };
+  if (titleEl) titleEl.textContent = mode === "edit" ? "📍 Edit / Move Pin" : "📍 Drop Pin";
+  if (saveBtn) saveBtn.textContent = mode === "edit" ? "Save Changes" : "Save Pin";
+  if (nameEl) nameEl.value = pin ? String(pin.name || "") : "";
+  const initLat = pin ? Number(pin.start_lat ?? pin.center_lat ?? lat) : Number(lat);
+  const initLon = pin ? Number(pin.start_lon ?? pin.center_lon ?? lon) : Number(lon);
+  if (latEl) latEl.value = Number.isFinite(initLat) ? initLat.toFixed(6) : "";
+  if (lonEl) lonEl.value = Number.isFinite(initLon) ? initLon.toFixed(6) : "";
+  if (notesEl) notesEl.value = pin ? String(pin.notes || "") : "";
+  if (errEl) { errEl.textContent = ""; errEl.classList.add("hidden"); }
+  if (addWrap && addChk) {
+    const showTripOpt = mode === "create" && allowAddToTrip && Boolean(tripsState.current);
+    addWrap.classList.toggle("hidden", !showTripOpt);
+    addChk.checked = showTripOpt;
+  }
+  modal.classList.remove("hidden");
+  setTimeout(() => { nameEl?.focus(); nameEl?.select(); }, 30);
+};
+
+window.openEditPinModal = function (pinId) {
+  const pid = Number(pinId);
+  const pin = (state.trails || []).find((t) => Number(t.id) === pid)
+    || (tripsState.current?.trails || []).find((m) => Number(m.id) === pid);
+  if (!pin) {
+    toast("Pin not found", "err");
+    return;
+  }
+  window.openPinModal({ mode: "edit", pin });
+};
+
+{
+  document.getElementById("btn-close-pin-modal")?.addEventListener("click", _closePinModal);
+  document.getElementById("btn-pin-cancel")?.addEventListener("click", _closePinModal);
+  document.getElementById("pin-modal")?.addEventListener("click", (e) => {
+    if (e.target.id === "pin-modal") _closePinModal();
+  });
+  // Smart paste: pasting "33.5142, -112.0123" into Latitude splits into both fields
+  document.getElementById("pin-lat-input")?.addEventListener("paste", (e) => {
+    const txt = (e.clipboardData || window.clipboardData)?.getData("text") || "";
+    const m = txt.trim().match(/^([+-]?\d{1,2}(?:\.\d+)?)\s*[,;\s]+\s*([+-]?\d{1,3}(?:\.\d+)?)$/);
+    if (m) {
+      e.preventDefault();
+      document.getElementById("pin-lat-input").value = m[1];
+      document.getElementById("pin-lon-input").value = m[2];
+    }
+  });
+  document.getElementById("btn-pin-save")?.addEventListener("click", async () => {
+    if (!_pinModalState) return;
+    const nameEl = document.getElementById("pin-name-input");
+    const latEl = document.getElementById("pin-lat-input");
+    const lonEl = document.getElementById("pin-lon-input");
+    const notesEl = document.getElementById("pin-notes-input");
+    const errEl = document.getElementById("pin-modal-error");
+    const addChk = document.getElementById("pin-add-to-trip");
+    const saveBtn = document.getElementById("btn-pin-save");
+
+    const name = (nameEl?.value || "").trim();
+    const lat = Number((latEl?.value || "").trim());
+    const lon = Number((lonEl?.value || "").trim());
+    const notes = (notesEl?.value || "").trim();
+
+    const showErr = (msg) => {
+      if (errEl) { errEl.textContent = msg; errEl.classList.remove("hidden"); }
+    };
+    if (!name) {
+      showErr("Please enter a name for this pin.");
+      nameEl?.focus();
+      return;
+    }
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+      showErr("Latitude must be a number between -90 and 90.");
+      latEl?.focus();
+      return;
+    }
+    if (!Number.isFinite(lon) || lon < -180 || lon > 180) {
+      showErr("Longitude must be a number between -180 and 180.");
+      lonEl?.focus();
+      return;
+    }
+
+    if (!_setBtnBusy(saveBtn, true, "Saving…")) return;
+    try {
+      const { mode, pin, allowAddToTrip } = _pinModalState;
+      let savedPin = null;
+      if (mode === "edit" && pin) {
+        const res = await api(`/api/pins/${Number(pin.id)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, lat, lon, notes }),
+        });
+        savedPin = res.pin;
+        toast(`Updated pin "${name}"`, "ok");
+      } else {
+        const res = await api("/api/pins", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, lat, lon, notes }),
+        });
+        savedPin = res.pin;
+        if (window._exploreCoordTargetMarker) {
+          try { window._exploreCoordTargetMarker.remove(); } catch {}
+          window._exploreCoordTargetMarker = null;
+        }
+        toast(`Saved pin "${name}"`, "ok");
+        if (allowAddToTrip && addChk?.checked && tripsState.current && savedPin?.id != null) {
+          await api(`/api/trips/${tripsState.current.id}/trails`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ trail_ids: [Number(savedPin.id)] }),
+          });
+          toast(`Added pin "${name}" to "${tripsState.current.name}"`, "ok");
+        }
+      }
+      _closePinModal();
+      await refreshLibrary();
+      renderExplorePinsLayer();
+      if (exploreMapLoaded) renderExploreLayer();
+      if (tripsState.current) {
+        await openTrip(tripsState.current.id);
+        loadTripMemberships();
+      }
+    } catch (err) {
+      showErr(err.message || "Could not save pin.");
+    } finally {
+      _setBtnBusy(saveBtn, false);
+    }
+  });
+}
+
 // Keyboard navigation (+/- to zoom, arrow keys to pan) on My Trails, Explore, and Trip Planner maps
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     hideMapContextMenu();
+    if (!document.getElementById("pin-modal")?.classList.contains("hidden")) {
+      _closePinModal();
+      return;
+    }
     const isTripDetailOpen = document.getElementById("tab-trips")?.classList.contains("active")
       && !document.getElementById("trip-detail-view")?.classList.contains("hidden");
     if (isTripDetailOpen && !document.querySelector(".modal-backdrop:not(.hidden)")) {
@@ -16263,6 +16799,7 @@ function _tripConnectorLegHtml(trip, conn, legIdx, legLabel = "", { isReturn = f
 }
 
 function _tripTrailRowHtml(trip, m, color, seqLabel = "#1") {
+  const isPin = _isPinTrail(m);
   const loc = [m.state, m.country].filter(Boolean).join(", ");
   const dayControl = trip.start_date || trip.end_date
     ? `<input type="date" class="trip-member-day" data-trip-member-day="${Number(m.id)}"
@@ -16273,43 +16810,50 @@ function _tripTrailRowHtml(trip, m, color, seqLabel = "#1") {
     : `<input type="text" class="trip-member-day" data-trip-member-daylabel="${Number(m.id)}"
          value="${escapeHtml(m.day_label || "")}" maxlength="40" placeholder="Day 1"
          aria-label="Day label for ${escapeHtml(m.name)}" title="Day label (e.g. Day 1)" />`;
-  const revBadge = m.reversed
+  const pinBadge = isPin ? ` <span class="mini-tag pin-badge" title="Saved map pin waypoint">📍 Pin</span>` : "";
+  const revBadge = !isPin && m.reversed
     ? ` <span class="mini-tag rev-tag" title="Traversed End → Start in this plan">⇄ Reversed</span>`
     : "";
-  const cutBadge = m.is_trimmed
+  const cutBadge = !isPin && m.is_trimmed
     ? ` <span class="mini-tag cut-tag" title="Cut partial section (${fmtDist(m.distance_km)} of ${fmtDist(m.full_distance_km || m.distance_km)})">✂ Partial</span>`
     : "";
   const connBadge = _isConnectorTrail(m)
     ? ` <span class="mini-tag conn-tag" title="Auto-created connector GPX">🔗 Connector</span>`
     : "";
-  const isCutting = tripsState.cutSession?.trailId === m.id;
+  const isCutting = !isPin && tripsState.cutSession?.trailId === m.id;
   const undoStack = tripsState.memberHistory.get(m.id) || [];
   const lastUndo = undoStack.length ? undoStack[undoStack.length - 1] : null;
   const isModified = Boolean(m.is_trimmed || m.reversed || undoStack.length > 0);
-  const undoBtnHtml = lastUndo
+  const undoBtnHtml = !isPin && lastUndo
     ? `<button class="btn btn-sm btn-ghost" type="button" data-trip-action="undo-trail" data-id="${Number(m.id)}" aria-label="Undo ${escapeHtml(lastUndo.label)} on ${escapeHtml(m.name)}" title="Undo ${escapeHtml(lastUndo.label)}${undoStack.length === 1 ? " (restores original GPX)" : ` (${undoStack.length} edit steps)`}">↶ Undo</button>`
     : "";
-  const revertBtnHtml = (undoStack.length >= 2 || (undoStack.length === 0 && isModified))
+  const revertBtnHtml = !isPin && (undoStack.length >= 2 || (undoStack.length === 0 && isModified))
     ? `<button class="btn btn-sm btn-ghost" type="button" data-trip-action="revert-trail" data-id="${Number(m.id)}" aria-label="Revert ${escapeHtml(m.name)} to original GPX" title="Revert all edits and restore the original untouched GPX">↺ Original</button>`
     : "";
   const rt = String(m.route_type || "").trim();
-  const isOutAndBack = !m.is_trimmed && /out\s*(&|and)\s*back/i.test(rt);
-  const routeTypeHtml = rt
+  const isOutAndBack = !isPin && !m.is_trimmed && /out\s*(&|and)\s*back/i.test(rt);
+  const routeTypeHtml = rt && !isPin
     ? (isOutAndBack
       ? `<span class="trip-outback-glow" title="Out &amp; Back trail — use ✂ Cut if you only want to hike it one-way in this trip">${escapeHtml(rt)}</span>`
       : escapeHtml(rt))
     : "";
+  const pinCoords = isPin && Number.isFinite(Number(m.start_lat)) && Number.isFinite(Number(m.start_lon))
+    ? `${Number(m.start_lat).toFixed(5)}, ${Number(m.start_lon).toFixed(5)}`
+    : "";
+  const statsLine = isPin
+    ? `${escapeHtml(loc)}${loc && pinCoords ? " • " : ""}${escapeHtml(pinCoords)}`
+    : `${escapeHtml(loc)}${loc ? " • " : ""}${fmtDist(m.distance_km)}${m.is_trimmed && m.full_distance_km ? ` (of ${fmtDist(m.full_distance_km)})` : ""} • ↗ ${fmtElev(m.elevation_gain_m)}${(m.is_trimmed || m.reversed) && Number(m.elevation_loss_m || 0) > 0 ? ` • ↘ ${fmtElev(m.elevation_loss_m)}` : ""}${m.est_minutes ? ` • <span title="${escapeHtml(_estBasisTitle({ est_flat_mph: m.est_flat_mph, est_climb_ft_per_hr: m.est_climb_ft_per_hr, est_basis: m.est_basis }))}">⏱ ${escapeHtml(fmtDuration(m.est_minutes, m.est_activity))}</span>` : ""}${routeTypeHtml ? ` • ${routeTypeHtml}` : ""}`;
   return `
   <div class="trip-trail-row ${tripsState.selectedTrailId === m.id || isCutting ? "selected" : ""}" draggable="true"
-       data-trip-trail-id="${Number(m.id)}" style="border-left-color:${color};">
+       data-trip-trail-id="${Number(m.id)}" style="border-left-color:${isPin ? "#f43f5e" : color};">
     <div class="trip-trail-row-head">
       <span class="trip-drag-handle" title="Drag to reorder" aria-hidden="true">⠿</span>
       <div class="trip-trail-main">
-        <span class="muted small" style="font-weight:700;margin-right:4px;${_isConnectorTrail(m) ? "color:#d8b4fe;" : ""}">${escapeHtml(seqLabel)}</span>
+        <span class="muted small" style="font-weight:700;margin-right:4px;${_isConnectorTrail(m) ? "color:#d8b4fe;" : isPin ? "color:#fda4af;" : ""}">${escapeHtml(seqLabel)}</span>
         <button type="button" class="trip-trail-name" data-trip-action="focus-trail" data-id="${Number(m.id)}"
                 title="Show on map">${escapeHtml(m.name)}</button>
-        ${connBadge}${difficultyBadgeHtml(m.difficulty) || estimatedDifficultyBadgeHtml(m)}${revBadge}${cutBadge}
-        <div class="muted small">${escapeHtml(loc)}${loc ? " • " : ""}${fmtDist(m.distance_km)}${m.is_trimmed && m.full_distance_km ? ` (of ${fmtDist(m.full_distance_km)})` : ""} • ↗ ${fmtElev(m.elevation_gain_m)}${(m.is_trimmed || m.reversed) && Number(m.elevation_loss_m || 0) > 0 ? ` • ↘ ${fmtElev(m.elevation_loss_m)}` : ""}${m.est_minutes ? ` • <span title="${escapeHtml(_estBasisTitle({ est_flat_mph: m.est_flat_mph, est_climb_ft_per_hr: m.est_climb_ft_per_hr, est_basis: m.est_basis }))}">⏱ ${escapeHtml(fmtDuration(m.est_minutes, m.est_activity))}</span>` : ""}${routeTypeHtml ? ` • ${routeTypeHtml}` : ""}</div>
+        ${pinBadge}${connBadge}${isPin ? "" : (difficultyBadgeHtml(m.difficulty) || estimatedDifficultyBadgeHtml(m))}${revBadge}${cutBadge}
+        <div class="muted small">${statsLine}</div>
         <input type="text" class="trip-member-note" data-trip-member-note="${Number(m.id)}"
                value="${escapeHtml(m.trip_note || "")}" maxlength="500"
                placeholder="Note (Saturday, early start, no water…)"
@@ -16318,14 +16862,17 @@ function _tripTrailRowHtml(trip, m, color, seqLabel = "#1") {
     </div>
     <div class="trip-trail-controls">
       ${dayControl}
-      <button class="btn btn-sm btn-ghost" type="button" data-trip-action="edit-trail" data-id="${Number(m.id)}" aria-label="Edit ${escapeHtml(m.name)} in GPX Editor" title="Open in 2D/3D GPX Editor">Edit</button>
+      ${isPin
+        ? `<button class="btn btn-sm btn-ghost" type="button" data-trip-action="edit-trail" data-id="${Number(m.id)}" aria-label="Edit or move pin ${escapeHtml(m.name)}" title="Edit pin name, notes, or coordinates (or drag pin on map)">Edit / Move</button>`
+        : `<button class="btn btn-sm btn-ghost" type="button" data-trip-action="edit-trail" data-id="${Number(m.id)}" aria-label="Edit ${escapeHtml(m.name)} in GPX Editor" title="Open in 2D/3D GPX Editor">Edit</button>
       <button class="btn btn-sm ${isCutting ? "btn-primary" : "btn-ghost"}" type="button" data-trip-action="start-cut" data-id="${Number(m.id)}" aria-label="Split or cut ${escapeHtml(m.name)}" title="Split/cut loop or trail on map and discard unwanted section">✂ Cut</button>
-      <button class="btn btn-sm ${m.reversed ? "btn-primary" : "btn-ghost"}" type="button" data-trip-action="toggle-reverse" data-id="${Number(m.id)}" aria-label="Reverse direction of ${escapeHtml(m.name)}" title="Reverse traversal direction (End → Start) in this plan">⇄</button>
+      <button class="btn btn-sm ${m.reversed ? "btn-primary" : "btn-ghost"}" type="button" data-trip-action="toggle-reverse" data-id="${Number(m.id)}" aria-label="Reverse direction of ${escapeHtml(m.name)}" title="Reverse traversal direction (End → Start) in this plan">⇄</button>`
+      }
       ${undoBtnHtml}
       ${revertBtnHtml}
       <button class="btn btn-sm btn-ghost" type="button" data-trip-action="move-up" data-id="${Number(m.id)}" aria-label="Move ${escapeHtml(m.name)} up" title="Move up">↑</button>
       <button class="btn btn-sm btn-ghost" type="button" data-trip-action="move-down" data-id="${Number(m.id)}" aria-label="Move ${escapeHtml(m.name)} down" title="Move down">↓</button>
-      <button class="btn btn-sm btn-ghost" type="button" data-trip-action="open-elevation" data-id="${Number(m.id)}" title="Open in My Trails with elevation profile">⛰</button>
+      ${isPin ? "" : `<button class="btn btn-sm btn-ghost" type="button" data-trip-action="open-elevation" data-id="${Number(m.id)}" title="Open in My Trails with elevation profile">⛰</button>`}
       <button class="btn btn-sm btn-ghost btn-danger-ghost" type="button" data-trip-action="remove-trail" data-id="${Number(m.id)}" aria-label="Remove ${escapeHtml(m.name)} from trip" title="Remove from trip (stays in My Trails)">✕</button>
     </div>
   </div>`;
@@ -16706,6 +17253,34 @@ function _ensureTripMap() {
       },
     });
 
+    tripsState.map.addSource("trip-pins", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+    tripsState.map.addLayer({
+      id: "trip-pins-layer", type: "circle", source: "trip-pins",
+      paint: {
+        "circle-radius": ["case", ["==", ["get", "selected"], 1], 11, 9],
+        "circle-color": "#f43f5e",
+        "circle-stroke-width": 2.5,
+        "circle-stroke-color": "#ffffff",
+      },
+    });
+    tripsState.map.addLayer({
+      id: "trip-pins-label", type: "symbol", source: "trip-pins",
+      layout: {
+        "text-field": ["get", "label"],
+        "text-font": ["Noto Sans Regular"],
+        "text-size": 11.5,
+        "text-offset": [0, -1.4],
+        "text-anchor": "bottom",
+        "text-allow-overlap": true,
+      },
+      paint: {
+        "text-color": "#ffe4e6",
+        "text-halo-color": "#0f172a",
+        "text-halo-width": 2,
+      },
+    });
+    _attachPinDragHandlers(tripsState.map, { layerId: "trip-pins-layer", sourceId: "trip-pins" });
+
     tripsState.map.addSource("trip-order-badges", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     tripsState.map.addLayer({
       id: "trip-order-badges-circle", type: "circle", source: "trip-order-badges",
@@ -16774,6 +17349,7 @@ function _ensureTripMap() {
       }
       if ((tripsState.current?.trails || []).length) {
         layerIds.push(
+          "trip-pins-layer",
           "trip-order-badges-circle",
           "trip-lines-selected",
           "trip-lines-layer",
@@ -16835,6 +17411,7 @@ function _ensureTripMap() {
       }
 
       const trailLayers = _clickableTripLayers([
+        "trip-pins-layer",
         "trip-order-badges-circle",
         "trip-lines-selected",
         "trip-lines-layer",
@@ -16847,6 +17424,7 @@ function _ensureTripMap() {
         ? tripsState.map.queryRenderedFeatures(box, { layers: trailLayers })
         : [];
       if (trailHits.length) {
+        if (Date.now() < _suppressPinClickUntil) return;
         const props = trailHits[0].properties || {};
         if (props.kind === "connector" && props.leg_index != null) {
           _focusTripConnector(Number(props.leg_index), { fit: false, popupLngLat: e.lngLat });
@@ -17257,7 +17835,7 @@ function _attachTripMapContextMenu(targetMap) {
 
     if (tripsState.mapLoaded) {
       const trailHits = targetMap.queryRenderedFeatures(box, {
-        layers: ["trip-order-badges-circle", "trip-lines-selected", "trip-lines-layer", "trip-lines-unnamed-layer"].filter((id) => targetMap.getLayer(id)),
+        layers: ["trip-pins-layer", "trip-order-badges-circle", "trip-lines-selected", "trip-lines-layer", "trip-lines-unnamed-layer"].filter((id) => targetMap.getLayer(id)),
       });
       if (trailHits.length) {
         const tid = Number(trailHits[0].properties?.id);
@@ -17331,6 +17909,7 @@ function _attachTripMapContextMenu(targetMap) {
     if (nTrails >= 2 && !hitConnector) {
       parts.push(`<button type="button" class="ctx-item" data-trip-ctx="conn-generate">${hasConns ? "↻ Re-calculate Connecting Paths" : "🔗 Find Connecting Paths"}</button>`);
     }
+    parts.push(`<button type="button" class="ctx-item" data-trip-ctx="drop-pin">📍 Drop Pin Here (Add to Plan)…</button>`);
     parts.push(`<button type="button" class="ctx-item" data-trip-ctx="area-load-view">🧭 Load Area Trails in Current View</button>`);
     parts.push(`<button type="button" class="ctx-item" data-trip-ctx="area-rescan-view">↻ Force Re-scan Public Trails Here</button>`);
     if (nTrails > 0 || trip.area_bbox) {
@@ -17407,6 +17986,8 @@ document.getElementById("trip-map-context-menu")?.addEventListener("click", asyn
     requestGenerateTripConnectors();
   } else if (act === "conn-clear") {
     document.getElementById("btn-trip-clear-connectors")?.click();
+  } else if (act === "drop-pin") {
+    window.openPinModal({ mode: "create", lat: lngLat.lat, lon: lngLat.lng, allowAddToTrip: true });
   } else if (act === "area-load-view") {
     scanTripAreaInCurrentView({ refresh: false });
   } else if (act === "area-rescan-view") {
@@ -17496,7 +18077,7 @@ function renderTripMap(fit = true) {
 
   const cuttingId = tripsState.cutSession?.trailId ?? -1;
   const features = (trip.trails || [])
-    .filter((m) => m.geojson && m.id !== cuttingId)
+    .filter((m) => m.geojson && !_isPinTrail(m) && m.id !== cuttingId)
     .map((m) => ({
       type: "Feature",
       geometry: m.geojson,
@@ -17508,6 +18089,20 @@ function renderTripMap(fit = true) {
       },
     }));
   tripsState.map.getSource("trip-lines")?.setData({ type: "FeatureCollection", features });
+  const tripPinFeatures = (trip.trails || [])
+    .filter((m) => _isPinTrail(m) && m.start_lat != null && m.start_lon != null)
+    .map((m) => ({
+      type: "Feature",
+      id: Number(m.id),
+      geometry: { type: "Point", coordinates: [Number(m.start_lon), Number(m.start_lat)] },
+      properties: {
+        id: Number(m.id),
+        name: m.name,
+        label: `📍 ${trailLabelById.get(m.id) || ""} ${m.name}`.trim(),
+        selected: tripsState.selectedTrailId === m.id ? 1 : 0,
+      },
+    }));
+  tripsState.map.getSource("trip-pins")?.setData({ type: "FeatureCollection", features: tripPinFeatures });
   const selFilter = ["==", ["get", "id"], tripsState.selectedTrailId ?? -1];
   tripsState.map.setPaintProperty("trip-lines-layer", "line-width",
     ["case", selFilter, 4.5, 2.8]);
@@ -18282,14 +18877,20 @@ function renderTripPickerList() {
   } else {
     listEl.innerHTML = capNote + capped.map((t) => {
       const already = inTrip.has(t.id);
+      const isPin = _isPinTrail(t);
       const loc = [t.state, t.country].filter(Boolean).join(", ");
-      const meta = [loc, t.distance_km ? fmtDist(t.distance_km) : ""].filter(Boolean).join(" • ");
+      const pinCoords = isPin && Number.isFinite(Number(t.start_lat)) && Number.isFinite(Number(t.start_lon))
+        ? `${Number(t.start_lat).toFixed(5)}, ${Number(t.start_lon).toFixed(5)}`
+        : "";
+      const meta = isPin
+        ? [loc, pinCoords].filter(Boolean).join(" • ")
+        : [loc, t.distance_km ? fmtDist(t.distance_km) : ""].filter(Boolean).join(" • ");
       return `
         <label class="send-trail-row ${already ? "trip-picker-already" : ""}">
           <input type="checkbox" class="trip-picker-check" data-id="${Number(t.id)}"
                  ${tripsState.pickerSelected.has(t.id) ? "checked" : ""} ${already ? "disabled" : ""} />
           <span class="send-trail-row-main">
-            <span class="send-trail-row-name">${escapeHtml(t.name)}${difficultyBadgeHtml(t.difficulty) || estimatedDifficultyBadgeHtml(t)}${already ? ' <span class="mini-tag">In trip ✓</span>' : ""}</span>
+            <span class="send-trail-row-name">${isPin ? "📍 " : ""}${escapeHtml(t.name)}${isPin ? ' <span class="mini-tag pin-badge">Pin</span>' : (difficultyBadgeHtml(t.difficulty) || estimatedDifficultyBadgeHtml(t))}${already ? ' <span class="mini-tag">In trip ✓</span>' : ""}</span>
             <span class="send-trail-row-meta">${escapeHtml(meta)}</span>
           </span>
         </label>`;
@@ -20346,7 +20947,12 @@ document.addEventListener("click", (e) => {
     _addAreaCandidateToCurrentTrip(el.dataset.key || "", el);
   } else if (action === "edit-trail") {
     if (tripsState.mapPopup) { try { tripsState.mapPopup.remove(); } catch {} tripsState.mapPopup = null; }
-    _openTripTrailEditor(id);
+    const mem = (tripsState.current?.trails || []).find((m) => Number(m.id) === Number(id));
+    if (_isPinTrail(mem)) {
+      window.openEditPinModal(id);
+    } else {
+      _openTripTrailEditor(id);
+    }
   } else if (action === "undo-trail") {
     _undoTripMemberEdit(id);
   } else if (action === "revert-trail") {

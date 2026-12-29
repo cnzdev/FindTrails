@@ -2497,63 +2497,89 @@ def build_trip_combined_gpx_bytes(
     merged_single_pts: list[gpxpy.gpx.GPXTrackPoint] = []
 
     for idx, member in enumerate(trails):
-        pts = _extract_member_gpx_points(member)
-        if len(pts) < 2:
-            continue
-
-        dir_notes: list[str] = []
-        if member.get("is_trimmed"):
-            dir_notes.append("partial/cut section")
-        if member.get("reversed"):
-            dir_notes.append("reversed direction")
-        dir_suffix = f" ({', '.join(dir_notes)})" if dir_notes else ""
-
-        if single_segment:
-            _append_joined_points(merged_single_pts, pts)
-        else:
-            gseg = gpxpy.gpx.GPXTrackSegment()
-            ext_origin = ET.Element("trail_origin")
-            ext_origin.text = "original"
-            gseg.extensions.append(ext_origin)
-            for p in pts:
-                gseg.points.append(p)
-            trk.segments.append(gseg)
-        real_seg_count += 1
-
-        p_start = pts[0]
-        p_end = pts[-1]
-        prev_conn = conn_by_leg.get(idx - 1) if idx > 0 else None
-        prev_had_conn = bool(
-            prev_conn and prev_conn.get("status") == "ok" and prev_conn.get("geojson")
-        )
-
-        if idx == 0:
-            gpx.waypoints.append(
-                gpxpy.gpx.GPXWaypoint(
-                    latitude=p_start.latitude,
-                    longitude=p_start.longitude,
-                    elevation=p_start.elevation,
-                    name=f"Start #1: {member['name']}",
-                    symbol="Flag, Green",
-                    description=f"Plan start on real trail '{member['name']}'{dir_suffix}.",
-                )
-            )
-        else:
-            wdesc = (
-                f"End of Connector {idx}->{idx + 1}; entering real trail '{member['name']}'{dir_suffix}."
-                if prev_had_conn
-                else f"Start of real trail #{idx + 1}: '{member['name']}'{dir_suffix}."
+        is_pin = str(member.get("source") or "").lower() == "pin"
+        dir_suffix = ""
+        if is_pin:
+            plat = member.get("effective_start_lat")
+            plon = member.get("effective_start_lon")
+            if plat is None or plon is None:
+                plat = member.get("start_lat")
+                plon = member.get("start_lon")
+            if plat is None or plon is None:
+                continue
+            p_start = gpxpy.gpx.GPXTrackPoint(latitude=float(plat), longitude=float(plon), elevation=None)
+            p_end = p_start
+            pin_desc = str(member.get("notes") or "").strip() or (
+                f"Plan start pin '{member['name']}'." if idx == 0 else f"Plan waypoint pin #{idx + 1}: '{member['name']}'."
             )
             gpx.waypoints.append(
                 gpxpy.gpx.GPXWaypoint(
                     latitude=p_start.latitude,
                     longitude=p_start.longitude,
                     elevation=p_start.elevation,
-                    name=f"Trail #{idx + 1} Start: {member['name']}",
-                    symbol="Flag, Blue",
-                    description=wdesc,
+                    name=(f"Start #1 (Pin): {member['name']}" if idx == 0 else f"Pin #{idx + 1}: {member['name']}"),
+                    symbol="Flag, Green" if idx == 0 else "Pin, Red",
+                    description=pin_desc,
                 )
             )
+        else:
+            pts = _extract_member_gpx_points(member)
+            if len(pts) < 2:
+                continue
+
+            dir_notes: list[str] = []
+            if member.get("is_trimmed"):
+                dir_notes.append("partial/cut section")
+            if member.get("reversed"):
+                dir_notes.append("reversed direction")
+            dir_suffix = f" ({', '.join(dir_notes)})" if dir_notes else ""
+
+            if single_segment:
+                _append_joined_points(merged_single_pts, pts)
+            else:
+                gseg = gpxpy.gpx.GPXTrackSegment()
+                ext_origin = ET.Element("trail_origin")
+                ext_origin.text = "original"
+                gseg.extensions.append(ext_origin)
+                for p in pts:
+                    gseg.points.append(p)
+                trk.segments.append(gseg)
+            real_seg_count += 1
+
+            p_start = pts[0]
+            p_end = pts[-1]
+            prev_conn = conn_by_leg.get(idx - 1) if idx > 0 else None
+            prev_had_conn = bool(
+                prev_conn and prev_conn.get("status") == "ok" and prev_conn.get("geojson")
+            )
+
+            if idx == 0:
+                gpx.waypoints.append(
+                    gpxpy.gpx.GPXWaypoint(
+                        latitude=p_start.latitude,
+                        longitude=p_start.longitude,
+                        elevation=p_start.elevation,
+                        name=f"Start #1: {member['name']}",
+                        symbol="Flag, Green",
+                        description=f"Plan start on real trail '{member['name']}'{dir_suffix}.",
+                    )
+                )
+            else:
+                wdesc = (
+                    f"End of Connector {idx}->{idx + 1}; entering real trail '{member['name']}'{dir_suffix}."
+                    if prev_had_conn
+                    else f"Start of real trail #{idx + 1}: '{member['name']}'{dir_suffix}."
+                )
+                gpx.waypoints.append(
+                    gpxpy.gpx.GPXWaypoint(
+                        latitude=p_start.latitude,
+                        longitude=p_start.longitude,
+                        elevation=p_start.elevation,
+                        name=f"Trail #{idx + 1} Start: {member['name']}",
+                        symbol="Flag, Blue",
+                        description=wdesc,
+                    )
+                )
 
         if idx < len(trails) - 1:
             next_member = trails[idx + 1]

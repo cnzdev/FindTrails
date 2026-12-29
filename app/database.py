@@ -123,7 +123,7 @@ def init_db() -> None:
         conn.execute(
             "UPDATE trails SET is_custom = 1 "
             "WHERE is_custom = 0 AND LOWER(source) IN "
-            "('edited', 'planned_trip', 'connector', 'custom', 'created', 'drawn')"
+            "('edited', 'planned_trip', 'connector', 'custom', 'created', 'drawn', 'pin')"
         )
         if not had_is_custom:
             edited_ids: list[tuple[int]] = []
@@ -786,6 +786,58 @@ def update_trail_meta(trail_id: int, user_rating: int | None = None, notes: str 
         )
         updated = conn.execute("SELECT * FROM trails WHERE id = ?", (trail_id,)).fetchone()
         return _row_to_dict(updated, include_geojson=False)
+
+
+def update_pin_trail(
+    trail_id: int,
+    *,
+    name: str,
+    notes: str,
+    lat: float,
+    lon: float,
+    country: str,
+    state: str,
+    sha256: str,
+    geojson: str,
+    file_path: str | None = None,
+    filename: str | None = None,
+    invalidate_adjacent_connectors: bool = False,
+) -> dict[str, Any] | None:
+    """Update a saved pin (`source='pin'`) in place, optionally clearing stale
+    trip connectors touching this pin when its coordinates changed."""
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM trails WHERE id = ?", (trail_id,)).fetchone()
+        if not row or str(row["source"] or "").lower() != "pin":
+            return None
+        new_fp = file_path if file_path is not None else row["file_path"]
+        new_fn = filename if filename is not None else row["filename"]
+        conn.execute(
+            """
+            UPDATE trails
+            SET name = ?, notes = ?, country = ?, state = ?, sha256 = ?,
+                file_path = ?, filename = ?,
+                min_lat = ?, max_lat = ?, min_lon = ?, max_lon = ?,
+                center_lat = ?, center_lon = ?,
+                start_lat = ?, start_lon = ?, end_lat = ?, end_lon = ?,
+                geojson = ?, is_custom = 1
+            WHERE id = ?
+            """,
+            (
+                name, notes, country, state, sha256,
+                new_fp, new_fn,
+                lat, lat, lon, lon,
+                lat, lon,
+                lat, lon, lat, lon,
+                geojson, trail_id,
+            ),
+        )
+        if invalidate_adjacent_connectors:
+            conn.execute(
+                "DELETE FROM trip_connectors WHERE from_trail_id = ? OR to_trail_id = ?",
+                (trail_id, trail_id),
+            )
+        updated = conn.execute("SELECT * FROM trails WHERE id = ?", (trail_id,)).fetchone()
+        return _row_to_dict(updated, include_geojson=True)
 
 
 def backfill_trail_difficulty(
