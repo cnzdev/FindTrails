@@ -98,6 +98,7 @@ class ConnectorRules:
     allow_offtrail: bool | None = None
     water_crossing: str = "bridges_only"  # "bridges_only" | "allow_fords"
     avoid_highways: bool = True
+    include_unnamed_trails: bool = True
 
     def normalized(self) -> "ConnectorRules":
         act = str(self.activity or "hiking").strip().lower()
@@ -146,6 +147,7 @@ class ConnectorRules:
             allow_offtrail=offtrail,
             water_crossing=wc,
             avoid_highways=bool(self.avoid_highways),
+            include_unnamed_trails=bool(self.include_unnamed_trails),
         )
 
     @classmethod
@@ -190,6 +192,11 @@ class ConnectorRules:
                 if "avoid_highways" in data and data["avoid_highways"] is not None
                 else bool(s.connector_avoid_highways)
             ),
+            include_unnamed_trails=(
+                bool(data["include_unnamed_trails"])
+                if "include_unnamed_trails" in data and data["include_unnamed_trails"] is not None
+                else True
+            ),
         ).normalized()
 
     def to_dict(self) -> dict[str, Any]:
@@ -220,8 +227,12 @@ CONNECTOR_PROFILES: dict[str, dict[str, Any]] = {
                     "offnetwork_mult": 4.5, "network_mult": 1.0, "trail_mult": 0.72,
                     "park_link_mult": 0.65, "paved_mult": 2.4, "tobler_pow": 0.80,
                     "descent_scale": 0.0, "min_h_mult": 0.095},
+    "unnamed_trails": {"label": "Unnamed trails", "climb_scale": 0.55, "surface_compress": 0.0,
+                       "offnetwork_mult": 4.5, "network_mult": 1.0, "trail_mult": 0.68,
+                       "park_link_mult": 0.72, "paved_mult": 2.4, "tobler_pow": 0.80,
+                       "descent_scale": 0.0, "min_h_mult": 0.095},
 }
-PROFILE_ORDER = tuple(CONNECTOR_PROFILES)
+PROFILE_ORDER = ("balanced", "shortest", "least_climb", "most_mapped", "least_paved")
 
 
 @dataclass
@@ -546,6 +557,8 @@ class _CorridorGrid:
         self.cost_mult = array("f", [1.0]) * size
         self.barrier = bytearray(size)
         self.is_network = bytearray(size)
+        self.is_unnamed_trail = bytearray(size)
+        self.has_unnamed_trails: bool = False
         self.surface_kind = bytearray(size)
         self.trail_ref = array("i", [-1]) * size
         self.trail_catalog: list[dict[str, Any]] = []
@@ -693,6 +706,8 @@ def _way_legal_and_cost(tags: dict[str, Any], rules: ConnectorRules) -> tuple[bo
         return True, 0.24
 
     if hw in ("path", "track", "bridleway"):
+        if not rules.include_unnamed_trails and _is_unnamed_dirt_trail_way(tags):
+            return False, 1.0
         return True, 0.14
 
     if hw in ("footway", "cycleway", "pedestrian"):
@@ -733,6 +748,20 @@ def _way_is_dirt_trail(tags: dict[str, Any]) -> bool:
     if hw in ("footway", "cycleway", "steps") and surf in _UNPAVED_SURFACES:
         return True
     return False
+
+
+def _is_unnamed_dirt_trail_way(tags: dict[str, Any]) -> bool:
+    """True when an OSM way is an unnamed unpaved path/track/bridleway (no name/ref)."""
+    hw = str(tags.get("highway") or "").strip().lower()
+    if hw not in ("path", "track", "bridleway"):
+        return False
+    has_name = bool(
+        str(tags.get("name") or "").strip()
+        or str(tags.get("ref") or "").strip()
+        or str(tags.get("official_name") or "").strip()
+        or str(tags.get("alt_name") or "").strip()
+    )
+    return not has_name and _way_is_dirt_trail(tags)
 
 
 def _parse_maxspeed_mph(raw: Any) -> float | None:
@@ -1266,19 +1295,27 @@ def _rasterize_vectors(
         for item in cached_polylines or []:
             if isinstance(item, dict):
                 poly = item.get("points") or []
-                tref = _register_named_trail(
-                    grid,
-                    name=str(item.get("name") or ""),
-                    kind=str(item.get("kind") or "explore"),
-                    points=poly,
-                    trail_id=item.get("trail_id"),
-                    cache_key=item.get("cache_key"),
+                is_unnamed_cached = bool(item.get("is_unnamed"))
+                tref = (
+                    -1
+                    if is_unnamed_cached
+                    else _register_named_trail(
+                        grid,
+                        name=str(item.get("name") or ""),
+                        kind=str(item.get("kind") or "explore"),
+                        points=poly,
+                        trail_id=item.get("trail_id"),
+                        cache_key=item.get("cache_key"),
+                    )
                 )
             else:
                 poly = item
+                is_unnamed_cached = False
                 tref = -1
             if len(poly) >= 2:
-                def _burn_cached(idx: int, tr: int = tref) -> None:
+                def _burn_cached(
+                    idx: int, tr: int = tref, un: bool = is_unnamed_cached
+                ) -> None:
                     _mark_network(
                         grid,
                         idx,
@@ -1290,13 +1327,14 @@ def _rasterize_vectors(
                             BARRIER_MAJOR_ROAD,
                         ),
                         surface_kind=SURFACE_TRAIL,
+                        is_unnamed_trail=un,
                     )
                     if tr >= 0:
                         _mark_trail_ref(grid, idx, tr)
 
                 _burn_polyline(grid, poly, four_connected=False, fn=_burn_cached)
 
-    grade_separated_ways: list[tuple[list[tuple[float, float]], float, int, int]] = []
+    grade_separated_ways: list[tuple[list[tuple[float, float]], float, int, int, bool]] = []
     ford_ways: list[list[tuple[float, float]]] = []
     major_road_intersections: list[tuple[float, float]] = []
 
@@ -1305,6 +1343,7 @@ def _rasterize_vectors(
         if not legal:
             continue
         osm_surf = _way_surface_kind(tags)
+        osm_is_unnamed = _is_unnamed_dirt_trail_way(tags)
         osm_trail_name = _extract_osm_trail_name(tags)
         osm_tref = (
             _register_named_trail(grid, name=osm_trail_name, kind="osm", points=pts)
@@ -1313,7 +1352,7 @@ def _rasterize_vectors(
         )
         is_ford = str(tags.get("ford") or "").lower() not in ("", "no", "false")
         if _is_grade_separated(tags):
-            grade_separated_ways.append((pts, mult, osm_tref, osm_surf))
+            grade_separated_ways.append((pts, mult, osm_tref, osm_surf, osm_is_unnamed))
         elif is_ford and rules.water_crossing == "allow_fords":
             ford_ways.append(pts)
         else:
@@ -1336,8 +1375,11 @@ def _rasterize_vectors(
                 cv: tuple[int, ...] = carve,
                 tr: int = osm_tref,
                 sk: int = osm_surf,
+                un: bool = osm_is_unnamed,
             ) -> None:
-                _mark_network(grid, idx, m, carve_barriers=cv, surface_kind=sk)
+                _mark_network(
+                    grid, idx, m, carve_barriers=cv, surface_kind=sk, is_unnamed_trail=un
+                )
                 if tr >= 0:
                     _mark_trail_ref(grid, idx, tr)
 
@@ -1359,9 +1401,13 @@ def _rasterize_vectors(
         BARRIER_PRIVATE,
         BARRIER_CLIFF_WALL,
     )
-    for pts, mult, osm_tref, osm_surf in grade_separated_ways:
+    for pts, mult, osm_tref, osm_surf, osm_is_unnamed in grade_separated_ways:
         def _burn_bridge(
-            idx: int, m: float = mult, tr: int = osm_tref, sk: int = osm_surf
+            idx: int,
+            m: float = mult,
+            tr: int = osm_tref,
+            sk: int = osm_surf,
+            un: bool = osm_is_unnamed,
         ) -> None:
             _mark_network(
                 grid,
@@ -1370,6 +1416,7 @@ def _rasterize_vectors(
                 carve_barriers=carvable_bridge,
                 clear_neighbors=True,
                 surface_kind=sk,
+                is_unnamed_trail=un,
             )
             if tr >= 0:
                 _mark_trail_ref(grid, idx, tr)
@@ -1429,13 +1476,21 @@ def _mark_network(
     carve_barriers: tuple[int, ...],
     clear_neighbors: bool = False,
     surface_kind: int = SURFACE_ROAD,
+    is_unnamed_trail: bool = False,
 ) -> None:
     b = grid.barrier[idx]
     if b != BARRIER_NONE:
         if b not in carve_barriers:
             return
         grid.barrier[idx] = BARRIER_NONE
+    was_net = grid.is_network[idx]
     grid.is_network[idx] = 1
+    if is_unnamed_trail:
+        if not was_net:
+            grid.is_unnamed_trail[idx] = 1
+            grid.has_unnamed_trails = True
+    else:
+        grid.is_unnamed_trail[idx] = 0
     cur_sk = grid.surface_kind[idx]
     # Prefer lower-numbered (more trail-like) surface class on overlapping cells: TRAIL < PARK_LINK < ROAD.
     if cur_sk == SURFACE_OFFTRAIL or surface_kind < cur_sk:
@@ -1451,7 +1506,14 @@ def _mark_network(
                 nidx = nr * grid.cols + nc
                 if grid.barrier[nidx] in carve_barriers:
                     grid.barrier[nidx] = BARRIER_NONE
+                    nwas_net = grid.is_network[nidx]
                     grid.is_network[nidx] = 1
+                    if is_unnamed_trail:
+                        if not nwas_net:
+                            grid.is_unnamed_trail[nidx] = 1
+                            grid.has_unnamed_trails = True
+                    else:
+                        grid.is_unnamed_trail[nidx] = 0
                     ncur = grid.surface_kind[nidx]
                     if ncur == SURFACE_OFFTRAIL or surface_kind < ncur:
                         grid.surface_kind[nidx] = surface_kind
@@ -1491,6 +1553,7 @@ def _astar_solve(
     rules: ConnectorRules,
     climb_penalty_scale: float = 1.0,
     profile: str = "balanced",
+    allow_unnamed: bool = True,
 ) -> tuple[list[int] | None, dict[str, int], float]:
     rows, cols = grid.rows, grid.cols
     sr, sc = start_rc
@@ -1517,6 +1580,7 @@ def _astar_solve(
     ele = grid.ele
     barrier = grid.barrier
     is_net = grid.is_network
+    is_unnamed = grid.is_unnamed_trail
     surf_kind = grid.surface_kind
     cmult = grid.cost_mult
     trail_mult = float(prof.get("trail_mult", 1.0))
@@ -1608,6 +1672,8 @@ def _astar_solve(
                 continue
 
             vnet = is_net[v]
+            if vnet and not allow_unnamed and is_unnamed[v]:
+                vnet = 0
             if not allow_offtrail and not vnet:
                 near_start = (vr - sr) * (vr - sr) + (vc - sc) * (vc - sc) <= snap_sq
                 near_goal = (vr - er) * (vr - er) + (vc - ec) * (vc - ec) <= snap_sq
@@ -1618,7 +1684,8 @@ def _astar_solve(
             dz = ev - eu
             grade_frac = dz / step_d
             abs_grade_pct = abs(grade_frac) * 100.0
-            allowed_grade = net_max_grade if (vnet and is_net[u]) else max_grade
+            unet = is_net[u] and (allow_unnamed or not is_unnamed[u])
+            allowed_grade = net_max_grade if (vnet and unet) else max_grade
             if allowed_grade < net_max_grade:
                 # Trailhead halo: GPX endpoints sit on steep trail tread that
                 # may not rasterize onto the mapped network; don't let DEM
@@ -1636,7 +1703,7 @@ def _astar_solve(
             tobler = math.exp(min(6.0, 3.5 * (abs(grade_frac + 0.05) - 0.05)))
             if prof["tobler_pow"] != 1.0:
                 tobler = tobler ** float(prof["tobler_pow"])
-            eff_cmult = cmult[v]
+            eff_cmult = cmult[v] if vnet else (1.0 if (is_net[v] and is_unnamed[v] and not allow_unnamed) else cmult[v])
             if prof["surface_compress"]:
                 k = float(prof["surface_compress"])
                 eff_cmult = eff_cmult * (1.0 - k) + k
@@ -1809,28 +1876,36 @@ def search_corridor_bounds(
     }
 
 
-def _result_from_path(grid, raw_path, start, end, rules, warnings, corridor, profile):
+def _result_from_path(
+    grid, raw_path, start, end, rules, warnings, corridor, profile, *, allow_unnamed: bool = True
+):
     s_lat, s_lon = start; e_lat, e_lon = end
     smoothed = _smooth_grid_path(grid, raw_path, rules)
-    coords = []; dist_m = net_m = trail_m = gain_m = loss_m = max_grade_seen = 0.0
+    coords = []; dist_m = net_m = trail_m = unnamed_m = gain_m = loss_m = max_grade_seen = 0.0
     pts = []
     trail_flags = []
+    unnamed_flags = []
     for i, cidx in enumerate(smoothed):
         r, c = divmod(cidx, grid.cols)
         if i == 0: lat, lon = s_lat, s_lon
         elif i == len(smoothed) - 1: lat, lon = e_lat, e_lon
         else: lat, lon = grid.rc_to_latlon(r, c)
-        pts.append((lat, lon, float(grid.ele[cidx]), bool(grid.is_network[cidx])))
-        trail_flags.append(grid.surface_kind[cidx] == SURFACE_TRAIL)
+        is_un = bool(grid.is_unnamed_trail[cidx])
+        eff_net = bool(grid.is_network[cidx]) and (allow_unnamed or not is_un)
+        pts.append((lat, lon, float(grid.ele[cidx]), eff_net))
+        trail_flags.append(grid.surface_kind[cidx] == SURFACE_TRAIL and (allow_unnamed or not is_un))
+        unnamed_flags.append(is_un and allow_unnamed)
     for i, (lat, lon, ele, is_net) in enumerate(pts):
         coords.append([round(lon, 6), round(lat, 6), round(ele, 1)])
         if i > 0:
             plat, plon, pele, pnet = pts[i - 1]
             is_tr, ptr = trail_flags[i], trail_flags[i - 1]
+            is_un, pun = unnamed_flags[i], unnamed_flags[i - 1]
             seg_d = haversine_m(plat, plon, lat, lon)
             dist_m += seg_d
             net_m += seg_d if (is_net and pnet) else (0.5 * seg_d if (is_net or pnet) else 0.0)
             trail_m += seg_d if (is_tr and ptr) else (0.5 * seg_d if (is_tr or ptr) else 0.0)
+            unnamed_m += seg_d if (is_un and pun) else (0.5 * seg_d if (is_un or pun) else 0.0)
             dz = ele - pele
             if dz > 0: gain_m += dz
             else: loss_m += -dz
@@ -1838,11 +1913,14 @@ def _result_from_path(grid, raw_path, start, end, rules, warnings, corridor, pro
                 max_grade_seen = max(max_grade_seen, abs(dz) / seg_d * 100.0)
     on_net_pct = round((net_m / dist_m * 100.0) if dist_m > 0 else 100.0, 1)
     on_trail_pct = round((trail_m / dist_m * 100.0) if dist_m > 0 else 0.0, 1)
+    unnamed_pct = round((unnamed_m / dist_m * 100.0) if dist_m > 0 else 0.0, 1)
     off_pct = round(max(0.0, 100.0 - on_net_pct), 1)
     if on_net_pct >= 96.0: mix = "follows mapped paths/tracks/roads"
     elif on_net_pct <= 4.0: mix = "100% off-trail 3D terrain contour"
     else: mix = f"{round(on_net_pct)}% mapped path/road • {round(off_pct)}% off-trail 3D terrain"
-    if profile == "least_paved" and on_trail_pct >= 1.0:
+    if profile == "unnamed_trails" and unnamed_m >= 15.0:
+        mix = f"{mix} ({max(1, round(unnamed_pct))}% unnamed dirt trail)"
+    elif profile == "least_paved" and on_trail_pct >= 1.0:
         mix = f"{mix} ({round(on_trail_pct)}% dirt trail)"
     used_trails = _extract_used_trails(grid, pts, dist_m)
     via_part = ""
@@ -1868,8 +1946,12 @@ def _path_gain(grid, p):
     return sum(max(0.0, grid.ele[p[i]] - grid.ele[p[i - 1]]) for i in range(1, len(p)))
 
 
-def _solve_profile(grid, start_rc, end_rc, start, end, rules, warnings, corridor, profile):
-    raw_path, blockers, min_rej = _astar_solve(grid, start_rc, end_rc, rules, profile=profile)
+def _solve_profile(
+    grid, start_rc, end_rc, start, end, rules, warnings, corridor, profile, *, allow_unnamed: bool = True
+):
+    raw_path, blockers, min_rej = _astar_solve(
+        grid, start_rc, end_rc, rules, profile=profile, allow_unnamed=allow_unnamed
+    )
     if raw_path is None:
         return ConnectorResult(status="blocked",
             summary=_describe_blockers(blockers, rules, min_rej), warnings=list(warnings),
@@ -1880,10 +1962,14 @@ def _solve_profile(grid, start_rc, end_rc, start, end, rules, warnings, corridor
         # Historical climb-cap retry (penalty x6) -- now also the visible
         # Least climb profile's climb weight, so Balanced keeps its old
         # behavior while the alternative is shown instead of discarded.
-        alt_path, _, _ = _astar_solve(grid, start_rc, end_rc, rules, climb_penalty_scale=6.0)
+        alt_path, _, _ = _astar_solve(
+            grid, start_rc, end_rc, rules, climb_penalty_scale=6.0, allow_unnamed=allow_unnamed
+        )
         if alt_path is not None:
             raw_path = alt_path
-    return _result_from_path(grid, raw_path, start, end, rules, warnings, corridor, profile)
+    return _result_from_path(
+        grid, raw_path, start, end, rules, warnings, corridor, profile, allow_unnamed=allow_unnamed
+    )
 
 
 def _route_overlap(a: ConnectorResult, b: ConnectorResult, tol_m: float = 45.0) -> float:
@@ -1989,9 +2075,26 @@ def solve_connector_variants_on_data(
     _rasterize_vectors(grid, rules, osm_elements, cached_polylines)
     start_rc = grid.latlon_to_rc(s_lat, s_lon)
     end_rc = grid.latlon_to_rc(e_lat, e_lon)
-    results = [_solve_profile(grid, start_rc, end_rc, (s_lat, s_lon), (e_lat, e_lon),
-                              rules, warnings, corridor, prof) for prof in PROFILE_ORDER]
+    results = [
+        _solve_profile(
+            grid, start_rc, end_rc, (s_lat, s_lon), (e_lat, e_lon),
+            rules, warnings, corridor, prof, allow_unnamed=False,
+        )
+        for prof in PROFILE_ORDER
+    ]
+    if rules.include_unnamed_trails and grid.has_unnamed_trails:
+        unnamed_res = _solve_profile(
+            grid, start_rc, end_rc, (s_lat, s_lon), (e_lat, e_lon),
+            rules, warnings, corridor, "unnamed_trails", allow_unnamed=True,
+        )
+        if unnamed_res.status == "ok" and "unnamed dirt trail" in unnamed_res.summary:
+            results.append(unnamed_res)
     results = _dedupe_variants(results)
+    # Only surface the Unnamed trails pill when it yields a distinct route that uses unnamed dirt trails.
+    results = [
+        r for r in results
+        if not (r.profile == "unnamed_trails" and r.status == "deduped")
+    ]
     # Climb cap: leg is blocked only if EVERY ok variant exceeds it.
     if rules.max_elevation_gain_m is not None:
         ok = [r for r in results if r.status == "ok"]
@@ -2184,13 +2287,20 @@ async def fetch_corridor_osm_elements(
 
 
 def _collect_cached_corridor_polylines(
-    south: float, north: float, west: float, east: float
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+    *,
+    include_unnamed: bool = True,
 ) -> list[dict[str, Any]]:
     from app.database import list_trails_in_bbox, query_discovered_in_bbox
 
     polylines: list[dict[str, Any]] = []
     lib_rows = list(list_trails_in_bbox(south, north, west, east))
-    disc_rows = list(query_discovered_in_bbox(south, north, west, east))
+    disc_rows = list(
+        query_discovered_in_bbox(south, north, west, east, include_unnamed=include_unnamed)
+    )
 
     def _emit_rows(rows: list[dict[str, Any]], kind: str) -> None:
         for row in rows:
@@ -2220,6 +2330,7 @@ def _collect_cached_corridor_polylines(
                         {
                             "name": str(row.get("name") or ""),
                             "kind": kind,
+                            "is_unnamed": str(row.get("source") or "").lower() == "osm_unnamed",
                             "trail_id": int(row["id"]) if kind == "library" and row.get("id") is not None else None,
                             "cache_key": str(row["cache_key"]) if kind == "explore" and row.get("cache_key") else None,
                             "points": pts,
@@ -2265,7 +2376,14 @@ async def compute_connector(
     mosaic, osm_elements, cached_polys = await asyncio.gather(
         _load_terrarium_mosaic(south, north, west, east, cell_m),
         _safe_osm(),
-        asyncio.to_thread(_collect_cached_corridor_polylines, south, north, west, east),
+        asyncio.to_thread(
+            _collect_cached_corridor_polylines,
+            south,
+            north,
+            west,
+            east,
+            include_unnamed=rules.include_unnamed_trails,
+        ),
     )
 
     loop = asyncio.get_running_loop()
@@ -2305,7 +2423,14 @@ async def compute_connector_variants(
     mosaic, osm_elements, cached_polys = await asyncio.gather(
         _load_terrarium_mosaic(south, north, west, east, corridor["cell_m"]),
         _safe_osm(),
-        asyncio.to_thread(_collect_cached_corridor_polylines, south, north, west, east),
+        asyncio.to_thread(
+            _collect_cached_corridor_polylines,
+            south,
+            north,
+            west,
+            east,
+            include_unnamed=rules.include_unnamed_trails,
+        ),
     )
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(

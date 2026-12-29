@@ -57,7 +57,7 @@ class AppSettings(BaseModel):
     # Device course-count limit override (0 = auto-detect by model;
     # see app/device_courses.py for the researched table).
     device_course_limit_override: int = Field(default=0, ge=0, le=10000)
-    default_basemap: Literal["topo", "satellite", "osm"] = "topo"
+    default_basemap: Literal["topo", "satellite", "hybrid", "osm"] = "topo"
     default_group_by: Literal["location", "source", "none"] = "location"
     hide_downloaded_default: bool = True
     # Activity-aware trail duration estimates (Hiking defaults to Naismith's Rule)

@@ -340,6 +340,15 @@ def test_ref_only_and_optional_unnamed_dirt_trails() -> None:
     css = (ROOT / "app" / "static" / "styles.css").read_text(encoding="utf-8")
     assert ".btn-icon-trash-locked" in css
     assert "btn-icon-trash-locked" in js
+    # Hybrid (Satellite + Topo overlay) basemap + blend slider available on all 3 maps
+    assert html.count('data-layer="hybrid"') >= 3
+    assert 'id="map-hybrid-blend"' in html
+    assert 'id="trip-hybrid-blend"' in html
+    assert 'id="explore-hybrid-blend"' in html
+    assert "function _applyBasemapVisibility(" in js
+    assert '"layer-hybrid-topo"' in js
+    assert '"e-hybrid-topo"' in js
+    assert '"trip-hybrid-topo"' in js
 
 
 

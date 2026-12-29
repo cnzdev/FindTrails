@@ -867,6 +867,73 @@ async function syncWeatherOverlay(targetMap, loaded, enabled, cardId, beforeLaye
   }
 }
 
+const HYBRID_BLEND_KEY = "findtrails.hybridTopoPct";
+let _hybridTopoOpacity = (() => {
+  try {
+    const raw = Number(localStorage.getItem(HYBRID_BLEND_KEY));
+    if (Number.isFinite(raw) && raw >= 15 && raw <= 85) return raw / 100;
+  } catch {}
+  return 0.44;
+})();
+
+function _applyBasemapVisibility(targetMap, prefix, chosen) {
+  if (!targetMap) return;
+  const layer = chosen || "topo";
+  const isHybrid = layer === "hybrid";
+  const setVis = (id, vis) => {
+    try {
+      if (targetMap.getLayer(id)) targetMap.setLayoutProperty(id, "visibility", vis ? "visible" : "none");
+    } catch {}
+  };
+  setVis(`${prefix}topo`, layer === "topo" || isHybrid);
+  setVis(`${prefix}satellite`, layer === "satellite" || isHybrid);
+  setVis(`${prefix}hybrid-topo`, isHybrid);
+  setVis(`${prefix}osm`, layer === "osm");
+  if (isHybrid) {
+    try {
+      if (targetMap.getLayer(`${prefix}hybrid-topo`)) {
+        targetMap.setPaintProperty(`${prefix}hybrid-topo`, "raster-opacity", _hybridTopoOpacity);
+      }
+    } catch {}
+  }
+}
+
+function _syncHybridBlendControls() {
+  const pct = Math.round(_hybridTopoOpacity * 100);
+  document.querySelectorAll(".hybrid-blend-slider").forEach((s) => { s.value = String(pct); });
+  document.querySelectorAll(".hybrid-blend-val").forEach((v) => { v.textContent = `${pct}%`; });
+  const mapLayer = state.currentBasemap || "topo";
+  const expLayer = document.querySelector("#explore-basemap-switcher .map-btn.active")?.dataset?.layer || "topo";
+  const tripLayer = (typeof tripsState !== "undefined" && tripsState.basemap) || "topo";
+  document.getElementById("map-hybrid-blend")?.classList.toggle("hidden", mapLayer !== "hybrid");
+  document.getElementById("explore-hybrid-blend")?.classList.toggle("hidden", expLayer !== "hybrid");
+  document.getElementById("trip-hybrid-blend")?.classList.toggle("hidden", tripLayer !== "hybrid");
+}
+
+function _setHybridTopoOpacityPct(pctVal) {
+  const pct = Math.max(15, Math.min(85, Math.round(Number(pctVal) || 44)));
+  _hybridTopoOpacity = pct / 100;
+  try { localStorage.setItem(HYBRID_BLEND_KEY, String(pct)); } catch {}
+  document.querySelectorAll(".hybrid-blend-slider").forEach((s) => { s.value = String(pct); });
+  document.querySelectorAll(".hybrid-blend-val").forEach((v) => { v.textContent = `${pct}%`; });
+  const pairs = [
+    [state.map, state.mapLoaded, "layer-hybrid-topo"],
+    [typeof exploreMap !== "undefined" ? exploreMap : null, typeof exploreMapLoaded !== "undefined" && exploreMapLoaded, "e-hybrid-topo"],
+    [typeof tripsState !== "undefined" ? tripsState.map : null, typeof tripsState !== "undefined" && tripsState.mapLoaded, "trip-hybrid-topo"],
+  ];
+  for (const [m, loaded, lid] of pairs) {
+    if (m && loaded) {
+      try {
+        if (m.getLayer(lid)) m.setPaintProperty(lid, "raster-opacity", _hybridTopoOpacity);
+      } catch {}
+    }
+  }
+}
+
+document.querySelectorAll(".hybrid-blend-slider").forEach((slider) => {
+  slider.addEventListener("input", (e) => _setHybridTopoOpacityPct(e.target.value));
+});
+
 function updateSatelliteDateBadge(targetMap, badgeId, activeLayerOrBool) {
   const badge = document.getElementById(badgeId);
   if (!badge) return;
@@ -878,7 +945,7 @@ function updateSatelliteDateBadge(targetMap, badgeId, activeLayerOrBool) {
   const zoom = targetMap.getZoom();
   const c = targetMap.getCenter();
 
-  if (layer === "satellite") {
+  if (layer === "satellite" || layer === "hybrid") {
     if (zoom < 7) {
       badge.textContent = "🛰 Satellite: zoom in for imagery date";
       badge.classList.remove("hidden");
@@ -1168,6 +1235,7 @@ function initMap() {
     layers: [
       { id: "layer-topo", type: "raster", source: "topo", layout: { visibility: "visible" }, paint: { "raster-fade-duration": 0 } },
       { id: "layer-satellite", type: "raster", source: "satellite", layout: { visibility: "none" }, paint: { "raster-fade-duration": 0 } },
+      { id: "layer-hybrid-topo", type: "raster", source: "topo", layout: { visibility: "none" }, paint: { "raster-opacity": _hybridTopoOpacity, "raster-contrast": 0.22, "raster-saturation": -0.15, "raster-fade-duration": 0 } },
       { id: "layer-osm", type: "raster", source: "osm", layout: { visibility: "none" }, paint: { "raster-fade-duration": 0 } },
     ],
   };
@@ -1228,6 +1296,7 @@ function initMap() {
       type: "line",
       source: "trail-lines",
       minzoom: 6,
+      filter: ["!=", ["get", "is_unnamed"], 1],
       layout: { "line-join": "round", "line-cap": "round" },
       paint: {
         "line-color": "#0b1116",
@@ -1241,6 +1310,7 @@ function initMap() {
       type: "line",
       source: "trail-lines",
       minzoom: 6,
+      filter: ["!=", ["get", "is_unnamed"], 1],
       layout: { "line-join": "round", "line-cap": "round" },
       paint: {
         "line-color": [
@@ -1250,6 +1320,36 @@ function initMap() {
           "#ff6b2b",
         ],
         "line-width": ["interpolate", ["linear"], ["zoom"], 6, 1.6, 13, 2.8],
+        "line-opacity": 0.95,
+      },
+    });
+
+    map.addLayer({
+      id: "trail-lines-unnamed-casing",
+      type: "line",
+      source: "trail-lines",
+      minzoom: 6,
+      filter: ["==", ["get", "is_unnamed"], 1],
+      layout: { "line-join": "round", "line-cap": "round" },
+      paint: {
+        "line-color": "#0f172a",
+        "line-width": ["interpolate", ["linear"], ["zoom"], 6, 3.2, 13, 5.4],
+        "line-dasharray": [0.15, 1.9],
+        "line-opacity": 0.85,
+      },
+    });
+
+    map.addLayer({
+      id: "trail-lines-unnamed-layer",
+      type: "line",
+      source: "trail-lines",
+      minzoom: 6,
+      filter: ["==", ["get", "is_unnamed"], 1],
+      layout: { "line-join": "round", "line-cap": "round" },
+      paint: {
+        "line-color": "#f472b6",
+        "line-width": ["interpolate", ["linear"], ["zoom"], 6, 2.0, 13, 3.2],
+        "line-dasharray": [0.15, 1.9],
         "line-opacity": 0.95,
       },
     });
@@ -1443,21 +1543,26 @@ function initMap() {
     };
     map.on("click", "unclustered-point", openPopupForFeature);
     map.on("click", "trail-lines-layer", openPopupForFeature);
+    map.on("click", "trail-lines-unnamed-layer", openPopupForFeature);
     map.on("click", "trail-lines-labels", openPopupForFeature);
 
-    map.on("mousemove", "unclustered-point", showHoverTooltip);
-    map.on("mousemove", "trail-lines-layer", (e) => {
+    const _onTrailLineMove = (e) => {
       showHoverTooltip(e);
       syncMapHoverToChart(e.lngLat, activeMainProfile, activeMainChartCtrl, state.map, state.mapLoaded, "elev-hover-dot");
-    });
-    map.on("mouseleave", "unclustered-point", () => hoverPopup.remove());
-    map.on("mouseleave", "trail-lines-layer", () => {
+    };
+    const _onTrailLineLeave = () => {
       hoverPopup.remove();
       if (activeMainChartCtrl) activeMainChartCtrl.clear();
       setMapHoverDot(state.map, state.mapLoaded, "elev-hover-dot", null);
-    });
+    };
+    map.on("mousemove", "unclustered-point", showHoverTooltip);
+    map.on("mousemove", "trail-lines-layer", _onTrailLineMove);
+    map.on("mousemove", "trail-lines-unnamed-layer", _onTrailLineMove);
+    map.on("mouseleave", "unclustered-point", () => hoverPopup.remove());
+    map.on("mouseleave", "trail-lines-layer", _onTrailLineLeave);
+    map.on("mouseleave", "trail-lines-unnamed-layer", _onTrailLineLeave);
 
-    ["clusters", "cluster-count", "unclustered-point", "trail-lines-layer"].forEach((layer) => {
+    ["clusters", "cluster-count", "unclustered-point", "trail-lines-layer", "trail-lines-unnamed-layer"].forEach((layer) => {
       map.on("mouseenter", layer, () => (map.getCanvas().style.cursor = "pointer"));
       map.on("mouseleave", layer, () => (map.getCanvas().style.cursor = ""));
     });
@@ -1807,13 +1912,9 @@ function refreshTerrainAfterBasemapSwitch(map, terrainSourceId, chosenSourceId, 
 function syncMainBasemapLayers() {
   if (!state.map || !state.mapLoaded) return;
   const chosen = state.currentBasemap || "topo";
-  ["topo", "satellite", "osm"].forEach((name) => {
-    const lid = `layer-${name}`;
-    if (state.map.getLayer(lid)) {
-      state.map.setLayoutProperty(lid, "visibility", name === chosen ? "visible" : "none");
-    }
-  });
-  refreshTerrainAfterBasemapSwitch(state.map, "terrain-dem", chosen, () => state.isTerrain3D);
+  _applyBasemapVisibility(state.map, "layer-", chosen);
+  _syncHybridBlendControls();
+  refreshTerrainAfterBasemapSwitch(state.map, "terrain-dem", chosen === "hybrid" ? "satellite" : chosen, () => state.isTerrain3D);
   updateSatelliteDateBadge(state.map, "sat-date-badge", chosen);
 }
 
@@ -2299,13 +2400,20 @@ function _libraryGeoNeedsFetch(fingerprint) {
 
 function _applyLibraryGeometry(listTrails) {
   if (!_libraryGeoCache || !state.map || !state.mapLoaded) return;
-  const ids = new Set((listTrails || []).map((t) => Number(t.id)));
-  const filterFc = (fc) => ({
+  const byId = new Map((listTrails || []).map((t) => [Number(t.id), t]));
+  const filterFc = (fc, decorateLines = false) => ({
     type: "FeatureCollection",
-    features: (fc?.features || []).filter((f) => ids.has(Number(f.properties?.id))),
+    features: (fc?.features || [])
+      .filter((f) => byId.has(Number(f.properties?.id)))
+      .map((f) => {
+        if (!decorateLines) return f;
+        const t = byId.get(Number(f.properties?.id));
+        const isUnnamed = String(t?.source || "").toLowerCase() === "osm_unnamed" ? 1 : 0;
+        return { ...f, properties: { ...(f.properties || {}), is_unnamed: isUnnamed } };
+      }),
   });
   state.map.getSource("trail-points").setData(filterFc(_libraryGeoCache.points));
-  state.map.getSource("trail-lines").setData(filterFc(_libraryGeoCache.lines));
+  state.map.getSource("trail-lines").setData(filterFc(_libraryGeoCache.lines, true));
   updateSelectedTrailStyle();
 }
 
@@ -2958,6 +3066,15 @@ function updateSelectedTrailStyle() {
     ]);
     state.map.setPaintProperty("trail-lines-layer", "line-width", ["interpolate", ["linear"], ["zoom"], 6, 1.6, 13, 2.8]);
     state.map.setPaintProperty("trail-lines-layer", "line-opacity", 0.95);
+    if (state.map.getLayer("trail-lines-unnamed-casing") && state.map.getLayer("trail-lines-unnamed-layer")) {
+      state.map.setLayoutProperty("trail-lines-unnamed-casing", "line-sort-key", 0);
+      state.map.setLayoutProperty("trail-lines-unnamed-layer", "line-sort-key", 0);
+      state.map.setPaintProperty("trail-lines-unnamed-casing", "line-width", ["interpolate", ["linear"], ["zoom"], 6, 3.2, 13, 5.4]);
+      state.map.setPaintProperty("trail-lines-unnamed-casing", "line-opacity", 0.85);
+      state.map.setPaintProperty("trail-lines-unnamed-layer", "line-color", "#f472b6");
+      state.map.setPaintProperty("trail-lines-unnamed-layer", "line-width", ["interpolate", ["linear"], ["zoom"], 6, 2.0, 13, 3.2]);
+      state.map.setPaintProperty("trail-lines-unnamed-layer", "line-opacity", 0.95);
+    }
     if (state.map.getLayer("trail-lines-labels")) {
       state.map.setPaintProperty("trail-lines-labels", "text-color", "#f8fafc");
     }
@@ -2987,6 +3104,23 @@ function updateSelectedTrailStyle() {
     13, ["case", isSel, 3.2, 2.2],
   ]);
   state.map.setPaintProperty("trail-lines-layer", "line-opacity", ["case", isSel, 1.0, 0.78]);
+  if (state.map.getLayer("trail-lines-unnamed-casing") && state.map.getLayer("trail-lines-unnamed-layer")) {
+    state.map.setLayoutProperty("trail-lines-unnamed-casing", "line-sort-key", ["case", isSel, 10, 0]);
+    state.map.setLayoutProperty("trail-lines-unnamed-layer", "line-sort-key", ["case", isSel, 10, 0]);
+    state.map.setPaintProperty("trail-lines-unnamed-casing", "line-width", [
+      "interpolate", ["linear"], ["zoom"],
+      6, ["case", isSel, 3.6, 2.8],
+      13, ["case", isSel, 6.0, 4.4],
+    ]);
+    state.map.setPaintProperty("trail-lines-unnamed-casing", "line-opacity", ["case", isSel, 0.92, 0.65]);
+    state.map.setPaintProperty("trail-lines-unnamed-layer", "line-color", ["case", isSel, "#ff2e97", "#f472b6"]);
+    state.map.setPaintProperty("trail-lines-unnamed-layer", "line-width", [
+      "interpolate", ["linear"], ["zoom"],
+      6, ["case", isSel, 2.4, 1.6],
+      13, ["case", isSel, 3.8, 2.4],
+    ]);
+    state.map.setPaintProperty("trail-lines-unnamed-layer", "line-opacity", ["case", isSel, 1.0, 0.72]);
+  }
   if (state.map.getLayer("trail-lines-labels")) {
     state.map.setPaintProperty("trail-lines-labels", "text-color", [
       "case",
@@ -5341,6 +5475,14 @@ function _applyExploreHighlightPaint() {
     ]);
     exploreMap.setPaintProperty("explore-lines-main", "line-width", ["case", isHit, 5.0, 1.8]);
     exploreMap.setPaintProperty("explore-lines-main", "line-opacity", ["case", isHit, 1.0, 0.25]);
+    if (exploreMap.getLayer("explore-lines-unnamed-casing") && exploreMap.getLayer("explore-lines-unnamed-main")) {
+      exploreMap.setPaintProperty("explore-lines-unnamed-casing", "line-color", ["case", isHit, "#ffffff", "#0f172a"]);
+      exploreMap.setPaintProperty("explore-lines-unnamed-casing", "line-width", ["case", isHit, 9.0, 3.0]);
+      exploreMap.setPaintProperty("explore-lines-unnamed-casing", "line-opacity", ["case", isHit, 0.95, 0.25]);
+      exploreMap.setPaintProperty("explore-lines-unnamed-main", "line-color", ["case", isHit, "#ff2e97", "#f472b6"]);
+      exploreMap.setPaintProperty("explore-lines-unnamed-main", "line-width", ["case", isHit, 5.2, 2.0]);
+      exploreMap.setPaintProperty("explore-lines-unnamed-main", "line-opacity", ["case", isHit, 1.0, 0.28]);
+    }
 
     if (exploreMap.getLayer("explore-badges-circle")) {
       exploreMap.setPaintProperty("explore-badges-circle", "circle-radius", ["case", isHit, 14.0, 7.0]);
@@ -5362,6 +5504,14 @@ function _applyExploreHighlightPaint() {
     exploreMap.setPaintProperty("explore-lines-main", "line-color", ["coalesce", ["get", "_color"], "#38bdf8"]);
     exploreMap.setPaintProperty("explore-lines-main", "line-width", 2.4);
     exploreMap.setPaintProperty("explore-lines-main", "line-opacity", 0.95);
+    if (exploreMap.getLayer("explore-lines-unnamed-casing") && exploreMap.getLayer("explore-lines-unnamed-main")) {
+      exploreMap.setPaintProperty("explore-lines-unnamed-casing", "line-color", "#0f172a");
+      exploreMap.setPaintProperty("explore-lines-unnamed-casing", "line-width", 5.0);
+      exploreMap.setPaintProperty("explore-lines-unnamed-casing", "line-opacity", 0.85);
+      exploreMap.setPaintProperty("explore-lines-unnamed-main", "line-color", "#f472b6");
+      exploreMap.setPaintProperty("explore-lines-unnamed-main", "line-width", 2.8);
+      exploreMap.setPaintProperty("explore-lines-unnamed-main", "line-opacity", 0.95);
+    }
 
     if (exploreMap.getLayer("explore-badges-circle")) {
       exploreMap.setPaintProperty("explore-badges-circle", "circle-radius", 9.5);
@@ -5476,15 +5626,19 @@ function renderExploreLayer() {
   const decorated = visible.map((f) => {
     const num = _getStableExploreNum(f.properties.cache_key);
     const isFoc = hasFocus && f.properties.cache_key === exploreFocusedKey;
-    const baseColor = f.properties.already_downloaded
-      ? "#ff6b2b"
-      : EXPLORE_PALETTE[(num - 1) % EXPLORE_PALETTE.length];
+    const isUnnamed = f.properties.source === "osm_unnamed";
+    const baseColor = isUnnamed
+      ? "#f472b6"
+      : f.properties.already_downloaded
+        ? "#ff6b2b"
+        : EXPLORE_PALETTE[(num - 1) % EXPLORE_PALETTE.length];
     const props = {
       ...f.properties,
       _focused: isFoc,
       _dimmed: hasFocus && !isFoc,
       _num: num,
       _color: baseColor,
+      _unnamed: isUnnamed ? 1 : 0,
     };
     const mid = _exploreFeatureMidpoint(f.geometry);
     if (mid && mid.length >= 2) {
@@ -6802,8 +6956,9 @@ function ensureExploreMap() {
         },
       },
       layers: [
-        { id: "e-topo", type: "raster", source: "topo", layout: { visibility: initBasemap === "topo" ? "visible" : "none" }, paint: { "raster-fade-duration": 0 } },
-        { id: "e-satellite", type: "raster", source: "satellite", layout: { visibility: initBasemap === "satellite" ? "visible" : "none" }, paint: { "raster-fade-duration": 0 } },
+        { id: "e-topo", type: "raster", source: "topo", layout: { visibility: (initBasemap === "topo" || initBasemap === "hybrid") ? "visible" : "none" }, paint: { "raster-fade-duration": 0 } },
+        { id: "e-satellite", type: "raster", source: "satellite", layout: { visibility: (initBasemap === "satellite" || initBasemap === "hybrid") ? "visible" : "none" }, paint: { "raster-fade-duration": 0 } },
+        { id: "e-hybrid-topo", type: "raster", source: "topo", layout: { visibility: initBasemap === "hybrid" ? "visible" : "none" }, paint: { "raster-opacity": _hybridTopoOpacity, "raster-contrast": 0.22, "raster-saturation": -0.15, "raster-fade-duration": 0 } },
         { id: "e-osm", type: "raster", source: "osm", layout: { visibility: initBasemap === "osm" ? "visible" : "none" }, paint: { "raster-fade-duration": 0 } },
       ],
     },
@@ -6962,6 +7117,7 @@ function ensureExploreMap() {
       id: "explore-lines-casing",
       type: "line",
       source: "explore-lines",
+      filter: ["!=", ["get", "_unnamed"], 1],
       layout: {
         "line-join": "round",
         "line-cap": "round",
@@ -6978,6 +7134,7 @@ function ensureExploreMap() {
       id: "explore-lines-main",
       type: "line",
       source: "explore-lines",
+      filter: ["!=", ["get", "_unnamed"], 1],
       layout: {
         "line-join": "round",
         "line-cap": "round",
@@ -6992,6 +7149,42 @@ function ensureExploreMap() {
         ],
         "line-width": ["case", ["get", "_focused"], 5.0, ["get", "_dimmed"], 1.8, 2.4],
         "line-opacity": ["case", ["get", "_focused"], 1.0, ["get", "_dimmed"], 0.25, 0.95],
+      },
+    });
+
+    exploreMap.addLayer({
+      id: "explore-lines-unnamed-casing",
+      type: "line",
+      source: "explore-lines",
+      filter: ["==", ["get", "_unnamed"], 1],
+      layout: {
+        "line-join": "round",
+        "line-cap": "round",
+        "line-sort-key": ["case", ["get", "_focused"], 20, 0],
+      },
+      paint: {
+        "line-color": ["case", ["get", "_focused"], "#ffffff", "#0f172a"],
+        "line-width": ["case", ["get", "_focused"], 9.0, ["get", "_dimmed"], 3.0, 5.0],
+        "line-dasharray": [0.15, 1.9],
+        "line-opacity": ["case", ["get", "_focused"], 0.95, ["get", "_dimmed"], 0.25, 0.85],
+      },
+    });
+
+    exploreMap.addLayer({
+      id: "explore-lines-unnamed-main",
+      type: "line",
+      source: "explore-lines",
+      filter: ["==", ["get", "_unnamed"], 1],
+      layout: {
+        "line-join": "round",
+        "line-cap": "round",
+        "line-sort-key": ["case", ["get", "_focused"], 20, 0],
+      },
+      paint: {
+        "line-color": ["case", ["get", "_focused"], "#ff2e97", "#f472b6"],
+        "line-width": ["case", ["get", "_focused"], 5.2, ["get", "_dimmed"], 2.0, 2.8],
+        "line-dasharray": [0.15, 1.9],
+        "line-opacity": ["case", ["get", "_focused"], 1.0, ["get", "_dimmed"], 0.28, 0.95],
       },
     });
 
@@ -7124,9 +7317,11 @@ function ensureExploreMap() {
       hoverPop.remove();
     };
     exploreMap.on("mousemove", "explore-lines-main", showExploreHover);
+    exploreMap.on("mousemove", "explore-lines-unnamed-main", showExploreHover);
     exploreMap.on("mousemove", "explore-badges-circle", showExploreHover);
     exploreMap.on("mousemove", "explore-badges-label", showExploreHover);
     exploreMap.on("mouseleave", "explore-lines-main", clearExploreHover);
+    exploreMap.on("mouseleave", "explore-lines-unnamed-main", clearExploreHover);
     exploreMap.on("mouseleave", "explore-badges-circle", clearExploreHover);
     exploreMap.on("mouseleave", "explore-badges-label", clearExploreHover);
 
@@ -7196,7 +7391,7 @@ function ensureExploreMap() {
       const lPad = 8;
       const lineHits = exploreMap.queryRenderedFeatures(
         [[e.point.x - lPad, e.point.y - lPad], [e.point.x + lPad, e.point.y + lPad]],
-        { layers: ["explore-lines-main"] }
+        { layers: ["explore-lines-main", "explore-lines-unnamed-main"] }
       );
       if (lineHits.length) {
         openExploreFeaturePopup(lineHits[0], e.lngLat);
@@ -7403,17 +7598,18 @@ _wireDifficultyChipBar("#explore-diff-chips", exploreFilterState, renderExploreL
 
 document.querySelectorAll("#explore-basemap-switcher .map-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
-    document.querySelectorAll("#explore-basemap-switcher .map-btn").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
-    const chosen = btn.dataset.layer;
-    ["topo", "satellite", "osm"].forEach((name) => {
-      if (exploreMap && exploreMapLoaded) {
-        exploreMap.setLayoutProperty(`e-${name}`, "visibility", name === chosen ? "visible" : "none");
-      }
+    document.querySelectorAll("#explore-basemap-switcher .map-btn").forEach((b) => {
+      b.classList.remove("active");
+      b.setAttribute("aria-pressed", "false");
     });
+    btn.classList.add("active");
+    btn.setAttribute("aria-pressed", "true");
+    const chosen = btn.dataset.layer;
     if (exploreMap && exploreMapLoaded) {
-      refreshTerrainAfterBasemapSwitch(exploreMap, "explore-terrain-dem", chosen, () => exploreIsTerrain);
+      _applyBasemapVisibility(exploreMap, "e-", chosen);
+      refreshTerrainAfterBasemapSwitch(exploreMap, "explore-terrain-dem", chosen === "hybrid" ? "satellite" : chosen, () => exploreIsTerrain);
     }
+    _syncHybridBlendControls();
     updateSatelliteDateBadge(exploreMap, "explore-sat-date-badge", chosen);
     scheduleSaveUiState();
   });
@@ -15390,6 +15586,7 @@ const CONNECTOR_PROFILE_META = {
   balanced: { label: "Balanced", color: "#c084fc" },
   least_climb: { label: "Least climb", color: "#4ade80" },
   shortest: { label: "Shortest", color: "#38bdf8" },
+  unnamed_trails: { label: "Unnamed trails", color: "#f472b6" },
 };
 
 function _sortConnectorVariants(variants) {
@@ -15398,7 +15595,8 @@ function _sortConnectorVariants(variants) {
       v.profile === "most_mapped" ? 0
         : v.profile === "least_paved" ? 1
           : v.profile === "balanced" ? 2
-            : 3
+            : v.profile === "unnamed_trails" ? 4
+              : 3
     );
     const ra = rank(a);
     const rb = rank(b);
@@ -16170,8 +16368,9 @@ function _ensureTripMap() {
         },
       },
       layers: [
-        { id: "trip-topo", type: "raster", source: "topo", layout: { visibility: tripsState.basemap === "topo" ? "visible" : "none" }, paint: { "raster-fade-duration": 0 } },
-        { id: "trip-satellite", type: "raster", source: "satellite", layout: { visibility: tripsState.basemap === "satellite" ? "visible" : "none" }, paint: { "raster-fade-duration": 0 } },
+        { id: "trip-topo", type: "raster", source: "topo", layout: { visibility: (tripsState.basemap === "topo" || tripsState.basemap === "hybrid") ? "visible" : "none" }, paint: { "raster-fade-duration": 0 } },
+        { id: "trip-satellite", type: "raster", source: "satellite", layout: { visibility: (tripsState.basemap === "satellite" || tripsState.basemap === "hybrid") ? "visible" : "none" }, paint: { "raster-fade-duration": 0 } },
+        { id: "trip-hybrid-topo", type: "raster", source: "topo", layout: { visibility: tripsState.basemap === "hybrid" ? "visible" : "none" }, paint: { "raster-opacity": _hybridTopoOpacity, "raster-contrast": 0.22, "raster-saturation": -0.15, "raster-fade-duration": 0 } },
         { id: "trip-osm", type: "raster", source: "osm", layout: { visibility: tripsState.basemap === "osm" ? "visible" : "none" }, paint: { "raster-fade-duration": 0 } },
       ],
     },
@@ -16237,6 +16436,7 @@ function _ensureTripMap() {
     tripsState.map.addSource("trip-candidates", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     tripsState.map.addLayer({
       id: "trip-candidates-casing", type: "line", source: "trip-candidates",
+      filter: ["!=", ["get", "is_unnamed"], 1],
       layout: { "line-join": "round", "line-cap": "round" },
       paint: {
         "line-color": "#0b1116",
@@ -16246,6 +16446,7 @@ function _ensureTripMap() {
     });
     tripsState.map.addLayer({
       id: "trip-candidates-layer", type: "line", source: "trip-candidates",
+      filter: ["!=", ["get", "is_unnamed"], 1],
       layout: { "line-join": "round", "line-cap": "round" },
       paint: {
         "line-color": ["case", ["==", ["get", "focused"], 1], "#38bdf8", "#22c55e"],
@@ -16254,12 +16455,34 @@ function _ensureTripMap() {
         "line-dasharray": [2.4, 1.4],
       },
     });
+    tripsState.map.addLayer({
+      id: "trip-candidates-unnamed-casing", type: "line", source: "trip-candidates",
+      filter: ["==", ["get", "is_unnamed"], 1],
+      layout: { "line-join": "round", "line-cap": "round" },
+      paint: {
+        "line-color": "#0f172a",
+        "line-width": ["case", ["==", ["get", "focused"], 1], 6.8, 5.0],
+        "line-dasharray": [0.15, 1.9],
+        "line-opacity": 0.85,
+      },
+    });
+    tripsState.map.addLayer({
+      id: "trip-candidates-unnamed-layer", type: "line", source: "trip-candidates",
+      filter: ["==", ["get", "is_unnamed"], 1],
+      layout: { "line-join": "round", "line-cap": "round" },
+      paint: {
+        "line-color": ["case", ["==", ["get", "focused"], 1], "#38bdf8", "#f472b6"],
+        "line-width": ["case", ["==", ["get", "focused"], 1], 4.6, 2.8],
+        "line-dasharray": [0.15, 1.9],
+        "line-opacity": 0.95,
+      },
+    });
     tripsState.map.addSource("trip-candidate-points", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     tripsState.map.addLayer({
       id: "trip-candidates-points", type: "circle", source: "trip-candidate-points",
       paint: {
         "circle-radius": ["case", ["==", ["get", "focused"], 1], 6.5, 4.5],
-        "circle-color": ["case", ["==", ["get", "focused"], 1], "#38bdf8", "#22c55e"],
+        "circle-color": ["case", ["==", ["get", "focused"], 1], "#38bdf8", ["==", ["get", "is_unnamed"], 1], "#f472b6", "#22c55e"],
         "circle-stroke-width": 1.6,
         "circle-stroke-color": "#0b1116",
         "circle-opacity": 0.95,
@@ -16286,13 +16509,37 @@ function _ensureTripMap() {
     tripsState.map.addSource("trip-lines", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     tripsState.map.addLayer({
       id: "trip-lines-casing", type: "line", source: "trip-lines",
+      filter: ["!=", ["get", "is_unnamed"], 1],
       paint: { "line-color": "#0f1419", "line-width": 5, "line-opacity": 0.65 },
     });
     tripsState.map.addLayer({
       id: "trip-lines-layer", type: "line", source: "trip-lines",
+      filter: ["!=", ["get", "is_unnamed"], 1],
       paint: {
         "line-color": ["get", "color"],
         "line-width": ["case", ["==", ["get", "id"], tripsState.selectedTrailId ?? -1], 4.5, 2.8],
+        "line-opacity": 0.95,
+      },
+    });
+    tripsState.map.addLayer({
+      id: "trip-lines-unnamed-casing", type: "line", source: "trip-lines",
+      filter: ["==", ["get", "is_unnamed"], 1],
+      layout: { "line-join": "round", "line-cap": "round" },
+      paint: {
+        "line-color": "#0f172a",
+        "line-width": ["case", ["==", ["get", "id"], tripsState.selectedTrailId ?? -1], 6.8, 5.2],
+        "line-dasharray": [0.15, 1.9],
+        "line-opacity": 0.85,
+      },
+    });
+    tripsState.map.addLayer({
+      id: "trip-lines-unnamed-layer", type: "line", source: "trip-lines",
+      filter: ["==", ["get", "is_unnamed"], 1],
+      layout: { "line-join": "round", "line-cap": "round" },
+      paint: {
+        "line-color": "#f472b6",
+        "line-width": ["case", ["==", ["get", "id"], tripsState.selectedTrailId ?? -1], 4.6, 3.0],
+        "line-dasharray": [0.15, 1.9],
         "line-opacity": 0.95,
       },
     });
@@ -16531,6 +16778,8 @@ function _ensureTripMap() {
           "trip-lines-selected",
           "trip-lines-layer",
           "trip-lines-casing",
+          "trip-lines-unnamed-layer",
+          "trip-lines-unnamed-casing",
           "trip-endpoints-layer",
         );
       }
@@ -16539,6 +16788,8 @@ function _ensureTripMap() {
           "trip-candidates-points",
           "trip-candidates-layer",
           "trip-candidates-casing",
+          "trip-candidates-unnamed-layer",
+          "trip-candidates-unnamed-casing",
           "trip-candidates-labels",
         );
       }
@@ -16588,6 +16839,8 @@ function _ensureTripMap() {
         "trip-lines-selected",
         "trip-lines-layer",
         "trip-lines-casing",
+        "trip-lines-unnamed-layer",
+        "trip-lines-unnamed-casing",
         "trip-endpoints-layer",
       ]);
       const trailHits = trailLayers.length
@@ -16634,6 +16887,8 @@ function _ensureTripMap() {
         "trip-candidates-points",
         "trip-candidates-layer",
         "trip-candidates-casing",
+        "trip-candidates-unnamed-layer",
+        "trip-candidates-unnamed-casing",
         "trip-candidates-labels",
       ]);
       const candHits = candLayers.length
@@ -17002,7 +17257,7 @@ function _attachTripMapContextMenu(targetMap) {
 
     if (tripsState.mapLoaded) {
       const trailHits = targetMap.queryRenderedFeatures(box, {
-        layers: ["trip-order-badges-circle", "trip-lines-selected", "trip-lines-layer"].filter((id) => targetMap.getLayer(id)),
+        layers: ["trip-order-badges-circle", "trip-lines-selected", "trip-lines-layer", "trip-lines-unnamed-layer"].filter((id) => targetMap.getLayer(id)),
       });
       if (trailHits.length) {
         const tid = Number(trailHits[0].properties?.id);
@@ -17019,7 +17274,7 @@ function _attachTripMapContextMenu(targetMap) {
       }
       if (!hitTrail && !hitConnector) {
         const candHits = targetMap.queryRenderedFeatures(box, {
-          layers: ["trip-candidates-points", "trip-candidates-layer"].filter((id) => targetMap.getLayer(id)),
+          layers: ["trip-candidates-points", "trip-candidates-layer", "trip-candidates-unnamed-layer"].filter((id) => targetMap.getLayer(id)),
         });
         if (candHits.length) {
           const ckey = candHits[0].properties?.cache_key;
@@ -17211,6 +17466,7 @@ function renderTripMap(fit = true) {
         cache_key: c.cache_key,
         name: c.name,
         focused: tripsState.focusedCandidateKey === c.cache_key ? 1 : 0,
+        is_unnamed: String(c.source || "").toLowerCase() === "osm_unnamed" ? 1 : 0,
       },
     }));
   const ghostPointFeatures = visibleCandidates
@@ -17222,6 +17478,7 @@ function renderTripMap(fit = true) {
         cache_key: c.cache_key,
         name: c.name,
         focused: tripsState.focusedCandidateKey === c.cache_key ? 1 : 0,
+        is_unnamed: String(c.source || "").toLowerCase() === "osm_unnamed" ? 1 : 0,
       },
     }));
   tripsState.map.getSource("trip-candidates")?.setData({ type: "FeatureCollection", features: ghostFeatures });
@@ -17243,12 +17500,25 @@ function renderTripMap(fit = true) {
     .map((m) => ({
       type: "Feature",
       geometry: m.geojson,
-      properties: { id: m.id, name: m.name, color: colorByTrail.get(m.id) || TRIP_DAY_COLORS[0] },
+      properties: {
+        id: m.id,
+        name: m.name,
+        color: colorByTrail.get(m.id) || TRIP_DAY_COLORS[0],
+        is_unnamed: String(m.source || "").toLowerCase() === "osm_unnamed" ? 1 : 0,
+      },
     }));
   tripsState.map.getSource("trip-lines")?.setData({ type: "FeatureCollection", features });
   const selFilter = ["==", ["get", "id"], tripsState.selectedTrailId ?? -1];
   tripsState.map.setPaintProperty("trip-lines-layer", "line-width",
     ["case", selFilter, 4.5, 2.8]);
+  if (tripsState.map.getLayer("trip-lines-unnamed-layer")) {
+    tripsState.map.setPaintProperty("trip-lines-unnamed-layer", "line-width",
+      ["case", selFilter, 4.6, 3.0]);
+  }
+  if (tripsState.map.getLayer("trip-lines-unnamed-casing")) {
+    tripsState.map.setPaintProperty("trip-lines-unnamed-casing", "line-width",
+      ["case", selFilter, 6.8, 5.2]);
+  }
   if (tripsState.map.getLayer("trip-lines-selected-glow")) {
     tripsState.map.setFilter("trip-lines-selected-glow", selFilter);
   }
@@ -19051,6 +19321,7 @@ function _syncConnectorRulesControls(trip) {
   const waterEl = document.getElementById("trip-rule-water");
   const hwyEl = document.getElementById("trip-rule-avoid-hwys");
   const offEl = document.getElementById("trip-rule-offtrail");
+  const unnamedEl = document.getElementById("trip-rule-unnamed-trails");
   if (actEl) actEl.value = act;
   if (gradeEl) gradeEl.value = r.max_grade_pct ?? preset.max_grade_pct;
   if (gainEl) gainEl.value = r.max_elevation_gain_m != null ? Math.round(Number(r.max_elevation_gain_m) * 3.28084) : "";
@@ -19061,6 +19332,7 @@ function _syncConnectorRulesControls(trip) {
     offEl.checked = act === "ohv" ? false : (r.allow_offtrail ?? preset.allow_offtrail);
     offEl.disabled = act === "ohv";
   }
+  if (unnamedEl) unnamedEl.checked = r.include_unnamed_trails !== false;
   const nameInput = document.getElementById("trip-superset-name");
   if (nameInput && (!nameInput.dataset.forTripId || Number(nameInput.dataset.forTripId) !== trip.id)) {
     nameInput.value = `${trip.name} - Complete Plan`;
@@ -19082,6 +19354,7 @@ function _collectConnectorRulesFromUI() {
     water_crossing: document.getElementById("trip-rule-water")?.value || "bridges_only",
     avoid_highways: document.getElementById("trip-rule-avoid-hwys")?.checked !== false,
     allow_offtrail: act === "ohv" ? false : (document.getElementById("trip-rule-offtrail")?.checked !== false),
+    include_unnamed_trails: document.getElementById("trip-rule-unnamed-trails")?.checked !== false,
   };
 }
 
@@ -19732,16 +20005,15 @@ document.querySelectorAll("#trip-basemap-switcher .map-btn").forEach((btn) => {
     btn.setAttribute("aria-pressed", "true");
     tripsState.basemap = btn.dataset.layer || "topo";
     if (tripsState.map && tripsState.mapLoaded) {
-      tripsState.map.setLayoutProperty("trip-topo", "visibility", tripsState.basemap === "topo" ? "visible" : "none");
-      tripsState.map.setLayoutProperty("trip-satellite", "visibility", tripsState.basemap === "satellite" ? "visible" : "none");
-      tripsState.map.setLayoutProperty("trip-osm", "visibility", tripsState.basemap === "osm" ? "visible" : "none");
+      _applyBasemapVisibility(tripsState.map, "trip-", tripsState.basemap);
       refreshTerrainAfterBasemapSwitch(
         tripsState.map,
         "trip-terrain-dem",
-        tripsState.basemap,
+        tripsState.basemap === "hybrid" ? "satellite" : tripsState.basemap,
         () => tripsState.terrain3d
       );
     }
+    _syncHybridBlendControls();
     scheduleSaveUiState();
   });
 });
@@ -21499,8 +21771,10 @@ function _switchMapForDrone(mode, targetMap) {
     try {
       targetMap.setLayoutProperty("layer-topo", "visibility", "visible");
       targetMap.setLayoutProperty("layer-satellite", "visibility", "visible");
+      if (targetMap.getLayer("layer-hybrid-topo")) targetMap.setLayoutProperty("layer-hybrid-topo", "visibility", "none");
       targetMap.setLayoutProperty("layer-osm", "visibility", "none");
     } catch {}
+    _syncHybridBlendControls();
     updateSatelliteDateBadge(targetMap, "sat-date-badge", "satellite");
     state.isTerrain3D = true;
     const tBtn = document.getElementById("btn-terrain");
@@ -21525,8 +21799,10 @@ function _switchMapForDrone(mode, targetMap) {
     try {
       targetMap.setLayoutProperty("e-topo", "visibility", "visible");
       targetMap.setLayoutProperty("e-satellite", "visibility", "visible");
+      if (targetMap.getLayer("e-hybrid-topo")) targetMap.setLayoutProperty("e-hybrid-topo", "visibility", "none");
       targetMap.setLayoutProperty("e-osm", "visibility", "none");
     } catch {}
+    _syncHybridBlendControls();
     exploreIsTerrain = true;
     const tBtn = document.getElementById("btn-explore-terrain");
     if (tBtn) { tBtn.classList.add("active"); tBtn.setAttribute("aria-pressed", "true"); }
@@ -21543,8 +21819,10 @@ function _switchMapForDrone(mode, targetMap) {
     try {
       targetMap.setLayoutProperty("trip-topo", "visibility", "visible");
       targetMap.setLayoutProperty("trip-satellite", "visibility", "visible");
+      if (targetMap.getLayer("trip-hybrid-topo")) targetMap.setLayoutProperty("trip-hybrid-topo", "visibility", "none");
       targetMap.setLayoutProperty("trip-osm", "visibility", "none");
     } catch {}
+    _syncHybridBlendControls();
     tripsState.terrain3d = true;
     const tBtn = document.getElementById("btn-trip-terrain");
     if (tBtn) { tBtn.classList.add("active"); tBtn.setAttribute("aria-pressed", "true"); }
@@ -21592,11 +21870,8 @@ function _restoreMapAfterDrone(saved, targetMap, { restoreCamera = true } = {}) 
       b.classList.toggle("active", on);
       b.setAttribute("aria-pressed", String(on));
     });
-    try {
-      targetMap.setLayoutProperty("e-topo", "visibility", basemap === "topo" ? "visible" : "none");
-      targetMap.setLayoutProperty("e-satellite", "visibility", basemap === "satellite" ? "visible" : "none");
-      targetMap.setLayoutProperty("e-osm", "visibility", basemap === "osm" ? "visible" : "none");
-    } catch {}
+    _applyBasemapVisibility(targetMap, "e-", basemap);
+    _syncHybridBlendControls();
     if (wasGlobe && !wasTerrain) {
       exploreIsGlobe = true;
       const projBtn = document.getElementById("btn-explore-projection");
@@ -21613,11 +21888,8 @@ function _restoreMapAfterDrone(saved, targetMap, { restoreCamera = true } = {}) 
       b.classList.toggle("active", on);
       b.setAttribute("aria-pressed", String(on));
     });
-    try {
-      targetMap.setLayoutProperty("trip-topo", "visibility", basemap === "topo" ? "visible" : "none");
-      targetMap.setLayoutProperty("trip-satellite", "visibility", basemap === "satellite" ? "visible" : "none");
-      targetMap.setLayoutProperty("trip-osm", "visibility", basemap === "osm" ? "visible" : "none");
-    } catch {}
+    _applyBasemapVisibility(targetMap, "trip-", basemap);
+    _syncHybridBlendControls();
   }
 
   if (restoreCamera && saved.center) {

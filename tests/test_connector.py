@@ -326,3 +326,44 @@ def test_perennial_stream_still_blocks_path_under_bridges_only() -> None:
     res = solve_connector_on_data((33.500, -111.910), (33.500, -111.890),
                                   rules, osm_elements=els)
     assert res.status == "blocked"
+
+
+def test_include_unnamed_trails_toggle() -> None:
+    """When include_unnamed_trails is False, unnamed dirt paths/tracks are excluded
+    from connector routing while named/ref trails and paved paths remain allowed."""
+    from pathlib import Path
+    from app.connector import _way_legal_and_cost
+
+    rules_on = ConnectorRules.from_dict({"activity": "hiking", "allow_offtrail": False, "include_unnamed_trails": True})
+    rules_off = ConnectorRules.from_dict({"activity": "hiking", "allow_offtrail": False, "include_unnamed_trails": False})
+    assert rules_on.include_unnamed_trails is True
+    assert rules_off.include_unnamed_trails is False
+
+    # Unnamed dirt path / track: allowed when True, excluded when False
+    assert _way_legal_and_cost({"highway": "path"}, rules_on)[0] is True
+    assert _way_legal_and_cost({"highway": "path"}, rules_off)[0] is False
+    assert _way_legal_and_cost({"highway": "track", "surface": "dirt"}, rules_on)[0] is True
+    assert _way_legal_and_cost({"highway": "track", "surface": "dirt"}, rules_off)[0] is False
+
+    # Named or ref-numbered trails remain allowed even when include_unnamed_trails is False
+    assert _way_legal_and_cost({"highway": "path", "name": "Quartz Ridge Trail"}, rules_off)[0] is True
+    assert _way_legal_and_cost({"highway": "path", "ref": "200A"}, rules_off)[0] is True
+    # Paved paths/sidewalks and residential streets remain allowed
+    assert _way_legal_and_cost({"highway": "path", "surface": "asphalt"}, rules_off)[0] is True
+    assert _way_legal_and_cost({"highway": "residential"}, rules_off)[0] is True
+
+    # End-to-end solve over an unnamed dirt path
+    els = [
+        {"type": "node", "id": 1, "lat": 33.500, "lon": -111.910},
+        {"type": "node", "id": 2, "lat": 33.500, "lon": -111.900},
+        {"type": "node", "id": 3, "lat": 33.500, "lon": -111.890},
+        _way(101, [1, 2, 3], {"highway": "path", "surface": "dirt"}),
+    ]
+    res_on = solve_connector_on_data((33.500, -111.910), (33.500, -111.890), rules_on, osm_elements=els)
+    assert res_on.status == "ok"
+    res_off = solve_connector_on_data((33.500, -111.910), (33.500, -111.890), rules_off, osm_elements=els)
+    assert res_off.status == "blocked"
+
+    # UI checkbox is wired in index.html
+    html = (Path(__file__).resolve().parents[1] / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    assert 'id="trip-rule-unnamed-trails"' in html

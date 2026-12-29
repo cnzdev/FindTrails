@@ -417,13 +417,21 @@ input:focus, select:focus {
 .trail-item-actions {
   margin-top: 7px;
   display: flex;
-  gap: 5px;
-  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
 }
 
 .trail-item-actions .btn {
-  padding: 3px 7px;
+  padding: 3px 6px;
   font-size: 11px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.trail-item-actions .btn-icon-trash {
+  padding: 3px 5px;
+  margin-left: auto;
 }
 
 .trail-item-stats {
@@ -3744,6 +3752,33 @@ body.drone-elev-open .drone-hud {
 }
 .drone-hud.hidden {
   display: none;
+}
+.hybrid-blend-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: rgba(15, 23, 32, 0.9);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 600;
+  backdrop-filter: blur(6px);
+}
+.hybrid-blend-pill.hidden {
+  display: none;
+}
+.hybrid-blend-slider {
+  width: 64px;
+  accent-color: #38bdf8;
+  cursor: pointer;
+}
+.hybrid-blend-val {
+  min-width: 26px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: #7dd3fc;
 }
 .drone-hud-top {
   display: flex;

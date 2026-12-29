@@ -163,8 +163,14 @@
           <div class="btn-group" id="basemap-switcher">
             <button class="map-btn active" aria-pressed="true" data-layer="topo">Topo</button>
             <button class="map-btn" data-layer="satellite">Satellite</button>
+            <button class="map-btn" data-layer="hybrid" title="Satellite imagery overlaid with OpenTopoMap contours, trails &amp; labels (works in 2D &amp; 3D)">Hybrid</button>
             <button class="map-btn" data-layer="osm">Streets</button>
           </div>
+          <label class="hybrid-blend-pill hidden" id="map-hybrid-blend" title="Adjust Topo overlay strength on Satellite imagery">
+            <span>Topo</span>
+            <input type="range" class="hybrid-blend-slider" data-hybrid-slider="map" min="15" max="85" step="1" value="44" aria-label="Topo overlay opacity" />
+            <span class="hybrid-blend-val">44%</span>
+          </label>
           <button class="map-btn" id="btn-projection" title="Toggle 3D Globe / Flat Map">3D Globe</button>
           <button class="map-btn" id="btn-terrain" title="Toggle 3D Mountain Terrain & Tilt">3D Terrain</button>
           <button class="map-btn" id="btn-box-zoom" title="Drag a box on the map to zoom into a region (or hold Shift + Drag anytime)">⬚ Box Zoom</button>
@@ -278,8 +284,14 @@
                 <div class="btn-group" id="trip-basemap-switcher">
                   <button class="map-btn active" aria-pressed="true" data-layer="topo" type="button">Topo</button>
                   <button class="map-btn" data-layer="satellite" type="button">Satellite</button>
+                  <button class="map-btn" data-layer="hybrid" type="button" title="Satellite imagery overlaid with OpenTopoMap contours, trails &amp; labels (works in 2D &amp; 3D)">Hybrid</button>
                   <button class="map-btn" data-layer="osm" type="button">Streets</button>
                 </div>
+                <label class="hybrid-blend-pill hidden" id="trip-hybrid-blend" title="Adjust Topo overlay strength on Satellite imagery">
+                  <span>Topo</span>
+                  <input type="range" class="hybrid-blend-slider" data-hybrid-slider="trip" min="15" max="85" step="1" value="44" aria-label="Topo overlay opacity" />
+                  <span class="hybrid-blend-val">44%</span>
+                </label>
                 <button class="map-btn" id="btn-trip-terrain" type="button" aria-pressed="false" title="Toggle 3D Mountain Terrain &amp; Tilt (Right-drag to rotate/tilt)">3D Terrain</button>
                 <button class="map-btn" id="btn-trip-box-zoom" type="button" title="Drag a box on the map to zoom into an area (or hold Shift + Drag anytime)">⬚ Box Zoom</button>
                 <button class="map-btn" id="btn-trip-fit" type="button" title="Fit map to whole plan">⛶ Fit Plan</button>
@@ -292,6 +304,7 @@
                 <span><i class="legend-dot" style="background:#c084fc;"></i> Balanced</span>
                 <span><i class="legend-dot" style="background:#4ade80;"></i> Least climb</span>
                 <span><i class="legend-dot" style="background:#38bdf8;"></i> Shortest</span>
+                <span><i class="legend-dot" style="background:#f472b6;"></i> Unnamed trails</span>
                 <label class="checkbox-inline" style="pointer-events:auto;" title="Outline the real corridor the connector search runs in (yellow while searching, faint after)">
                   <input type="checkbox" id="trip-show-corridors" checked /> <i class="legend-dot" style="background:#facc15;"></i> Search corridor
                 </label>
@@ -384,6 +397,9 @@
                     </label>
                     <label class="checkbox-inline small" title="Allow 3D DEM off-trail contour routing where no mapped path or road exists">
                       <input type="checkbox" id="trip-rule-offtrail" checked /> Allow off-trail terrain
+                    </label>
+                    <label class="checkbox-inline small" title="Allow the connector router to follow unnamed dirt paths, tracks, and bridleways from OpenStreetMap">
+                      <input type="checkbox" id="trip-rule-unnamed-trails" checked /> Include unnamed dirt trails
                     </label>
                   </div>
                 </div>
@@ -627,8 +643,14 @@
           <div class="btn-group" id="explore-basemap-switcher">
             <button class="map-btn active" aria-pressed="true" data-layer="topo" type="button">Topo</button>
             <button class="map-btn" data-layer="satellite" type="button">Satellite</button>
+            <button class="map-btn" data-layer="hybrid" type="button" title="Satellite imagery overlaid with OpenTopoMap contours, trails &amp; labels (works in 2D &amp; 3D)">Hybrid</button>
             <button class="map-btn" data-layer="osm" type="button">Streets</button>
           </div>
+          <label class="hybrid-blend-pill hidden" id="explore-hybrid-blend" title="Adjust Topo overlay strength on Satellite imagery">
+            <span>Topo</span>
+            <input type="range" class="hybrid-blend-slider" data-hybrid-slider="explore" min="15" max="85" step="1" value="44" aria-label="Topo overlay opacity" />
+            <span class="hybrid-blend-val">44%</span>
+          </label>
           <button class="map-btn" id="btn-explore-projection" type="button">3D Globe</button>
           <button class="map-btn" id="btn-explore-terrain" type="button">3D Terrain</button>
           <button class="map-btn" id="btn-explore-box-zoom" type="button" title="Drag a box to zoom into an area">⬚ Box Zoom</button>

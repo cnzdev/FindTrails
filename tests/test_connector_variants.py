@@ -25,20 +25,23 @@ def _dem(lat, lon):
     return 400 + ridge * gap
 
 
-def _way(id_, pts, hw):
+def _way(id_, pts, hw, name=None):
     els, ids = [], []
     for i, (lat, lon) in enumerate(pts):
         nid = id_ * 100 + i
         ids.append(nid)
         els.append({"type": "node", "id": nid, "lat": lat, "lon": lon})
-    els.append({"type": "way", "id": id_, "nodes": ids, "tags": {"highway": hw}})
+    tags = {"highway": hw}
+    if name:
+        tags["name"] = name
+    els.append({"type": "way", "id": id_, "nodes": ids, "tags": tags})
     return els
 
 
 def _osm():
     return (
         _way(1, [START, (33.4945, -112.000), (33.4945, -111.980), END], "residential")
-        + _way(2, [START, (33.504, -111.995), (33.504, -111.985), END], "path")
+        + _way(2, [START, (33.504, -111.995), (33.504, -111.985), END], "path", name="North Trail")
     )
 
 
@@ -216,9 +219,9 @@ def test_default_selects_most_mapped_when_distinct():
 
 
 def test_frontend_variant_colors_chips_legend():
-    for color in ("#c084fc", "#38bdf8", "#4ade80", "#fbbf24", "#2dd4bf"):
+    for color in ("#c084fc", "#38bdf8", "#4ade80", "#fbbf24", "#2dd4bf", "#f472b6"):
         assert color in JS and color in HTML
-    for label in ("Balanced", "Shortest", "Least climb", "Most mapped", "Prefer trails"):
+    for label in ("Balanced", "Shortest", "Least climb", "Most mapped", "Prefer trails", "Unnamed trails"):
         assert label in JS and label in HTML
     # All variants drawn; selected thicker/brighter, unselected translucent.
     assert '"line-color": ["get", "color"]' in JS
@@ -435,3 +438,62 @@ def test_prefer_trails_detours_onto_dirt_trail_over_flat_paved_street():
     assert "Quartz Ridge Trail" in [u["name"] for u in pt.used_trails]
     assert "dirt trail" in pt.summary
     assert "deduped" in JS
+
+
+def test_unnamed_dirt_trail_produces_its_own_variant_pill():
+    """When unnamed dirt trails are enabled and provide a distinct route, they
+    appear as their own 'Unnamed trails' pill alongside the standard profiles,
+    while the standard profiles stay on official named trails / mapped roads."""
+    from app.trips import _pick_default_variant
+
+    # Official paved residential detour to the south + unnamed dirt path shortcut to the north.
+    osm = (
+        _way(1, [START, (33.4945, -112.000), (33.4945, -111.980), END], "residential", name="South Rd")
+        + _way(2, [START, (33.5015, -111.995), (33.5015, -111.985), END], "path")  # unnamed dirt trail!
+    )
+    vs_on = {
+        v.profile: v
+        for v in solve_connector_variants_on_data(
+            START, END,
+            ConnectorRules(allow_offtrail=False, include_unnamed_trails=True),
+            dem_sampler=lambda _lat, _lon: 400.0,
+            osm_elements=osm,
+        )
+    }
+    assert "unnamed_trails" in vs_on
+    un = vs_on["unnamed_trails"]
+    bal = vs_on["balanced"]
+    assert un.status == "ok" and bal.status == "ok"
+    assert un.profile_label == "Unnamed trails"
+    assert "unnamed dirt trail" in un.summary
+    # Unnamed trails took the shorter north dirt shortcut; Balanced stayed on the south road.
+    assert un.distance_km < bal.distance_km
+    assert any(c[1] > 33.5008 for c in un.coordinates)
+    assert all(c[1] < 33.5005 for c in bal.coordinates)
+
+    # With include_unnamed_trails=False, no Unnamed trails pill is returned.
+    vs_off = {
+        v.profile: v
+        for v in solve_connector_variants_on_data(
+            START, END,
+            ConnectorRules(allow_offtrail=False, include_unnamed_trails=False),
+            dem_sampler=lambda _lat, _lon: 400.0,
+            osm_elements=osm,
+        )
+    }
+    assert "unnamed_trails" not in vs_off
+
+    # When ONLY an unnamed dirt trail connects start -> end (with allow_offtrail=False),
+    # standard profiles are blocked and _pick_default_variant selects unnamed_trails.
+    only_unnamed = _way(2, [START, (33.5015, -111.995), (33.5015, -111.985), END], "path")
+    vs_only = solve_connector_variants_on_data(
+        START, END,
+        ConnectorRules(allow_offtrail=False, include_unnamed_trails=True),
+        dem_sampler=lambda _lat, _lon: 400.0,
+        osm_elements=only_unnamed,
+    )
+    by_p = {v.profile: v for v in vs_only}
+    assert by_p["balanced"].status == "blocked"
+    assert by_p["unnamed_trails"].status == "ok"
+    picked = _pick_default_variant(vs_only, ConnectorRules(allow_offtrail=False, include_unnamed_trails=True))
+    assert picked.profile == "unnamed_trails"
