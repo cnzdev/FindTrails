@@ -462,20 +462,57 @@ def list_trips(include_archived: bool = False) -> list[dict[str, Any]]:
         marks = ",".join("?" * len(ids))
         with get_db() as conn:
             mem = conn.execute(
-                f"""SELECT tt.trip_id, t.name, t.source, t.activities,
-                           t.distance_km, t.elevation_gain_m
+                f"""SELECT tt.trip_id, tt.reversed, tt.trim_start_idx, tt.trim_end_idx,
+                           t.name, t.source, t.activities, t.file_path,
+                           t.distance_km, t.elevation_gain_m, t.elevation_loss_m,
+                           t.start_lat, t.start_lon, t.end_lat, t.end_lon, t.geojson
                     FROM trip_trails tt JOIN trails t ON t.id = tt.trail_id
                     WHERE tt.trip_id IN ({marks})""", ids).fetchall()
-        totals: dict[int, int] = {}
+            conn_agg = conn.execute(
+                f"""SELECT trip_id,
+                           COALESCE(SUM(distance_km), 0) AS cdist,
+                           COALESCE(SUM(elevation_gain_m), 0) AS cgain
+                    FROM trip_connectors
+                    WHERE trip_id IN ({marks}) AND status = 'ok'
+                    GROUP BY trip_id""", ids).fetchall()
+        conn_by_trip = {
+            int(r["trip_id"]): (float(r["cdist"] or 0.0), float(r["cgain"] or 0.0))
+            for r in conn_agg
+        }
+        totals_min: dict[int, int] = {}
+        totals_dist: dict[int, float] = {}
+        totals_gain: dict[int, float] = {}
         for m in mem:
+            tid = int(m["trip_id"])
+            item = dict(m)
+            is_trimmed = item.get("trim_start_idx") is not None or item.get("trim_end_idx") is not None
+            if is_trimmed:
+                try:
+                    raw_geo = json.loads(item["geojson"]) if item.get("geojson") else None
+                except (TypeError, ValueError):
+                    raw_geo = None
+                _apply_member_slice_and_direction(item, raw_geo, include_geojson=False)
+            eff_d = float(item.get("distance_km") or 0.0)
+            eff_g = float(item.get("elevation_gain_m") or 0.0)
+            totals_dist[tid] = totals_dist.get(tid, 0.0) + eff_d
+            totals_gain[tid] = totals_gain.get(tid, 0.0) + eff_g
             act = detect_trail_activity(
-                trail_name=str(m["name"] or ""), source=str(m["source"] or ""),
-                activities=", ".join(_parse_activities(m["activities"])))
-            totals[m["trip_id"]] = totals.get(m["trip_id"], 0) + estimate_activity_detail(
-                float(m["distance_km"] or 0), float(m["elevation_gain_m"] or 0),
-                activity=act, settings=settings)["minutes"]
+                trail_name=str(item.get("name") or ""), source=str(item.get("source") or ""),
+                activities=", ".join(_parse_activities(item.get("activities"))))
+            totals_min[tid] = totals_min.get(tid, 0) + estimate_activity_detail(
+                eff_d, eff_g, activity=act, settings=settings)["minutes"]
         for t in trips:
-            t["total_est_minutes"] = totals.get(t["id"], 0)
+            tid = int(t["id"])
+            eff_d = totals_dist.get(tid, 0.0)
+            eff_g = totals_gain.get(tid, 0.0)
+            cdist, cgain = conn_by_trip.get(tid, (0.0, 0.0))
+            t["total_distance_km"] = round(eff_d, 3)
+            t["total_elevation_gain_m"] = round(eff_g, 1)
+            t["connector_distance_km"] = round(cdist, 3)
+            t["connector_elevation_gain_m"] = round(cgain, 1)
+            t["combined_distance_km"] = round(eff_d + cdist, 3)
+            t["combined_elevation_gain_m"] = round(eff_g + cgain, 1)
+            t["total_est_minutes"] = totals_min.get(tid, 0)
     return trips
 
 

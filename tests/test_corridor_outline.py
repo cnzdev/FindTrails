@@ -29,7 +29,7 @@ def test_corridor_bounds_contain_endpoints_with_padding():
 def test_no_corridor_when_no_search_runs():
     rules = ConnectorRules(max_distance_miles=1.0)
     assert search_corridor_bounds(ECHO_WEST, PIESTEWA, rules) is None  # over cap
-    near = (ECHO_WEST[0] + 0.0001, ECHO_WEST[1])
+    near = (ECHO_WEST[0] + 0.00005, ECHO_WEST[1])  # ~5.5 m (under 8 m direct threshold)
     assert search_corridor_bounds(ECHO_WEST, near, ConnectorRules()) is None  # direct
 
 

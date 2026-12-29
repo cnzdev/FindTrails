@@ -46,7 +46,7 @@ def test_explore_filter_overlay_moveable_and_persisted():
 def test_explore_sidebar_three_sections():
     # Explore left sidebar splits visible trails into My Trips, My Trails, and Other Trails in View.
     assert "function _exploreTripNamesForFeature" in JS
-    assert 'renderSection("trips", "My Trips"' in JS
+    assert 'renderSection("trips", "My Routes"' in JS
     assert 'renderSection("library", "My Trails"' in JS
     assert 'renderSection("other", "Other Trails in View"' in JS
     assert ".explore-section-trips" in CSS
@@ -73,7 +73,7 @@ def test_library_sidebar_groups_moveable_popups_and_local_server_badge():
 
     # 2) My Trails left sidebar split into My Trips & My Trails sections
     assert "function _isLibraryTripTrail" in JS
-    assert 'renderLibSection("trips", "My Trips"' in JS
+    assert 'renderLibSection("trips", "My Routes"' in JS
     assert 'renderLibSection("library", "My Trails"' in JS
     assert "data-lib-section-toggle" in JS
     # Only actual saved Trip plans (source === "planned_trip") belong under My Trips,

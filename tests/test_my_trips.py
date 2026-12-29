@@ -200,10 +200,10 @@ def test_api_auth_and_flow(client, env):
 
 
 def test_ui_wiring():
-    # Tab immediately after My Trails, named My Trips (Craig's refinement).
+    # Tab immediately after My Trails, named Route Builder.
     assert HTML.index('data-tab="map"') < HTML.index('data-tab="trips"') < HTML.index('data-tab="explore"')
-    assert ">My Trips</button>" in HTML
-    assert "Create New Trip" in HTML
+    assert ">Route Builder</button>" in HTML
+    assert "Create New Route" in HTML
     assert 'id="trip-picker-list"' in HTML
     assert "Add trails from My Trails" in HTML
     assert "onclick=" not in HTML and "onclick=" not in JS

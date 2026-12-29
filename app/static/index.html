@@ -25,7 +25,7 @@
     </div>
     <nav class="tabs" role="tablist" aria-label="FindTrails sections">
       <button type="button" class="tab-btn active" data-tab="map" id="tab-btn-map" role="tab" aria-selected="true" aria-controls="tab-map">My Trails</button>
-      <button type="button" class="tab-btn" data-tab="trips" id="tab-btn-trips" role="tab" aria-selected="false" aria-controls="tab-trips">My Trips</button>
+      <button type="button" class="tab-btn" data-tab="trips" id="tab-btn-trips" role="tab" aria-selected="false" aria-controls="tab-trips">Route Builder</button>
       <button type="button" class="tab-btn" data-tab="explore" id="tab-btn-explore" role="tab" aria-selected="false" aria-controls="tab-explore">Explore</button>
       <button type="button" class="tab-btn" data-tab="discover" id="tab-btn-discover" role="tab" aria-selected="false" aria-controls="tab-discover">
         Trail Search
@@ -115,7 +115,7 @@
             </div>
             <div class="chip-bar" id="lib-chips">
               <button type="button" class="filter-chip active" aria-pressed="true" data-chip="all">All</button>
-              <button type="button" class="filter-chip" aria-pressed="false" data-chip="custom" style="border-color:rgba(45,212,191,0.55);color:#5eead4;" title="Show trails created by you, crafted in My Trips, or modified in the editor">✦ Custom</button>
+              <button type="button" class="filter-chip" aria-pressed="false" data-chip="custom" style="border-color:rgba(45,212,191,0.55);color:#5eead4;" title="Show trails created by you, built in Route Builder, or modified in the editor">✦ Custom</button>
               <button type="button" class="filter-chip" aria-pressed="false" data-chip="device" style="border-color:rgba(168,85,247,0.55);color:#d8b4fe;">⌚ Device</button>
               <button type="button" class="filter-chip" aria-pressed="false" data-chip="hiking"><span class="chip-ico" data-ico="hiking"></span>Hiking</button>
               <button type="button" class="filter-chip" aria-pressed="false" data-chip="bike"><span class="chip-ico" data-ico="bike"></span>Bike</button>
@@ -241,12 +241,12 @@
         <div id="trips-list-view">
           <div class="trips-header">
             <div>
-              <h2>My Trips</h2>
-              <p class="muted small">Plan a multi-trail or multi-day trip from Explore areas or your My Trails library — order trails, cut loops, auto-route 3D connectors, and save as a single GPX or send to your device.</p>
+              <h2>Route Builder</h2>
+              <p class="muted small">Build custom routes and multi-day plans from Explore trails, saved pins, or your My Trails library — order segments, cut loops, auto-route 3D connectors, and save as a single GPX or send to your device.</p>
             </div>
             <div class="trips-header-actions">
               <label class="trips-archived-toggle"><input type="checkbox" id="trips-show-archived" /> Show archived</label>
-              <button class="btn btn-primary" id="btn-create-trip" type="button">＋ Create New Trip</button>
+              <button class="btn btn-primary" id="btn-create-trip" type="button">＋ Create New Route</button>
             </div>
           </div>
           <div id="trips-pending-area-banner" class="trip-inline-banner hidden" role="status"></div>
@@ -258,7 +258,7 @@
             <div class="trip-detail-header">
               <div class="trip-detail-title-col">
                 <div class="trip-detail-title-row">
-                  <button class="btn btn-sm btn-ghost" id="btn-trip-back" type="button">← All trips</button>
+                  <button class="btn btn-sm btn-ghost" id="btn-trip-back" type="button">← All routes</button>
                   <h2 id="trip-detail-name"></h2>
                 </div>
                 <div class="muted small" id="trip-detail-meta"></div>
@@ -634,7 +634,7 @@
               <button class="btn btn-sm btn-ghost" id="btn-explore-check-none" type="button" title="Clear selection">None</button>
             </div>
             <div style="display:flex;gap:4px;align-items:center;">
-              <button class="btn btn-sm" id="btn-explore-plan-area" type="button" title="Open My Trips planner with all trails in this Explore view as your candidate set">🗺 Plan Area</button>
+              <button class="btn btn-sm" id="btn-explore-plan-area" type="button" title="Open Route Builder with all trails in this Explore view as your candidate set">🗺 Build Route Here</button>
               <button class="btn btn-sm btn-primary" id="btn-explore-save-checked" type="button" disabled>Add to My Trails (0)</button>
             </div>
           </div>
@@ -989,7 +989,7 @@
         <div class="card settings-full">
           <h3>Regional Trip Planner &amp; 3D Auto-Connector Defaults</h3>
           <p class="muted small" style="margin-top:0;">
-            Default limits used in <b>My Trips</b> when generating connecting routes between trails (using 3D DEM terrain + OSM trails/roads/barriers). You can override activity, max grade, climb delta, and altitude ceiling on each individual trip.
+            Default limits used in <b>Route Builder</b> when generating connecting routes between trails and pins (using 3D DEM terrain + OSM trails/roads/barriers). You can override activity, max grade, climb delta, and altitude ceiling on each individual route.
           </p>
           <div class="form-row" style="grid-template-columns:repeat(3, minmax(0, 1fr));">
             <div class="field">

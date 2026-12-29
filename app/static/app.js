@@ -2056,7 +2056,7 @@ function showTrailPopup(featureProps, lngLat) {
         const pTrips = (typeof tripsState !== "undefined" && tripsState.memberships?.[String(props.id)]) || [];
         const locked = pTrips.length > 0;
         const pTitle = locked
-          ? `Used in trip: ${pTrips.join(", ")} — delete that trip in My Trips first to delete this trail`
+          ? `Used in route: ${pTrips.join(", ")} — delete that route in Route Builder first to delete this trail`
           : "Delete trail from library";
         return `<button class="btn btn-sm ${locked ? "btn-ghost btn-icon-trash-locked" : "btn-danger"} btn-icon-trash" data-action="delete-trail" data-id="${Number(props.id)}" ${locked ? "disabled" : ""} aria-label="${escapeHtml(pTitle)}" title="${escapeHtml(pTitle)}">${TRASH_ICON_SVG}</button>`;
       })()}
@@ -2997,8 +2997,8 @@ function _isCustomTrail(t) {
 
 function _customTrailTitle(t) {
   const src = String(t?.source || "").trim().toLowerCase();
-  if (src === "planned_trip") return "Crafted in My Trips (combined plan)";
-  if (src === "connector") return "Custom connector route crafted in My Trips";
+  if (src === "planned_trip") return "Built in Route Builder (complete route)";
+  if (src === "connector") return "Custom connector route built in Route Builder";
   if (src === "edited") return "Created or modified in the GPX Trail Editor";
   return "Custom or user-modified trail";
 }
@@ -3149,7 +3149,7 @@ function _renderLibraryTrailItemHtml(t, sortMode) {
       <button class="btn btn-sm ${isDevice ? "btn-purple" : ""}" type="button" title="Edit GPX copy (2D/3D Topo & Satellite)" data-action="open-editor" data-id="${Number(t.id)}">Edit</button>
       <a class="btn btn-sm btn-ghost" href="${drivingDirectionsUrl(t.start_lat, t.start_lon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;" data-action="stop">${STEERING_WHEEL_SVG}</a>
       ${globeButtonHtml(t.name, t.state, t.activities)}
-      <button class="btn btn-sm btn-ghost ${tripNames.length ? "btn-icon-trash-locked" : "btn-danger-ghost"} btn-icon-trash" type="button" ${tripNames.length ? "disabled" : ""} title="${escapeHtml(tripNames.length ? `Used in trip: ${tripNames.join(", ")} — delete that trip in My Trips first to delete this trail` : "Delete trail from library")}" aria-label="${escapeHtml(tripNames.length ? `Cannot delete ${t.name} while used in trip ${tripNames.join(", ")}` : `Delete ${t.name}`)}" data-action="open-delete" data-id="${Number(t.id)}">${TRASH_ICON_SVG}</button>
+      <button class="btn btn-sm btn-ghost ${tripNames.length ? "btn-icon-trash-locked" : "btn-danger-ghost"} btn-icon-trash" type="button" ${tripNames.length ? "disabled" : ""} title="${escapeHtml(tripNames.length ? `Used in route: ${tripNames.join(", ")} — delete that route in Route Builder first to delete this trail` : "Delete trail from library")}" aria-label="${escapeHtml(tripNames.length ? `Cannot delete ${t.name} while used in route ${tripNames.join(", ")}` : `Delete ${t.name}`)}" data-action="open-delete" data-id="${Number(t.id)}">${TRASH_ICON_SVG}</button>
     </div>
   </div>
 `;
@@ -3181,7 +3181,7 @@ function _renderLibraryPinItemHtml(t, sortMode) {
       <button class="btn btn-sm btn-primary" type="button" data-action="edit-pin" data-id="${Number(t.id)}" title="Edit pin name, notes, or coordinates">Edit / Move</button>
       <a class="btn btn-sm btn-ghost" href="${drivingDirectionsUrl(t.start_lat, t.start_lon)}" target="_blank" rel="noopener" title="Driving directions to pin in Google Maps" style="text-decoration:none;" data-action="stop">${STEERING_WHEEL_SVG}</a>
       ${globeButtonHtml(t.name, t.state, t.activities)}
-      <button class="btn btn-sm btn-ghost ${tripNames.length ? "btn-icon-trash-locked" : "btn-danger-ghost"} btn-icon-trash" type="button" ${tripNames.length ? "disabled" : ""} title="${escapeHtml(tripNames.length ? `Used in trip: ${tripNames.join(", ")} — delete that trip in My Trips first to delete this pin` : "Delete pin from library")}" aria-label="${escapeHtml(tripNames.length ? `Cannot delete ${t.name} while used in trip ${tripNames.join(", ")}` : `Delete ${t.name}`)}" data-action="open-delete" data-id="${Number(t.id)}">${TRASH_ICON_SVG}</button>
+      <button class="btn btn-sm btn-ghost ${tripNames.length ? "btn-icon-trash-locked" : "btn-danger-ghost"} btn-icon-trash" type="button" ${tripNames.length ? "disabled" : ""} title="${escapeHtml(tripNames.length ? `Used in route: ${tripNames.join(", ")} — delete that route in Route Builder first to delete this pin` : "Delete pin from library")}" aria-label="${escapeHtml(tripNames.length ? `Cannot delete ${t.name} while used in route ${tripNames.join(", ")}` : `Delete ${t.name}`)}" data-action="open-delete" data-id="${Number(t.id)}">${TRASH_ICON_SVG}</button>
     </div>
   </div>
 `;
@@ -3248,8 +3248,8 @@ function renderTrailList() {
   };
 
   el.innerHTML =
-    renderLibSection("trips", "My Trips", "🗺", tripGroupAll, {
-      emptyHint: "No saved My Trips plans match the current filter",
+    renderLibSection("trips", "My Routes", "🗺", tripGroupAll, {
+      emptyHint: "No saved Route Builder routes match the current filter",
     }) +
     renderLibSection("pins", "My Pins", "📍", pinGroupAll, {
       emptyHint: "Right-click anywhere on a map to drop a saved pin",
@@ -6092,14 +6092,14 @@ function _exploreTrailRowHtml(f, tripNames = [], { allowDelete = false } = {}) {
   const tripBadges = tripNames.length
     ? `<div class="explore-row-trips">${tripNames.map((tn) => (
       isSavedPlan
-        ? `<span class="mini-tag trip-badge" title="Saved combined GPX plan from My Trips">🗺 Trip Plan</span>`
-        : `<span class="mini-tag trip-badge" title="Used in trip: ${escapeHtml(tn)}">🗺 Used in: ${escapeHtml(tn)}</span>`
+        ? `<span class="mini-tag trip-badge" title="Saved complete GPX route from Route Builder">🗺 Route</span>`
+        : `<span class="mini-tag trip-badge" title="Used in route: ${escapeHtml(tn)}">🗺 Used in: ${escapeHtml(tn)}</span>`
     )).join("")}</div>`
     : "";
   const libIdAttr = libTrail?.id != null ? Number(libTrail.id) : 0;
   const lockedByTrip = !isSavedPlan && tripNames.length > 0;
   const deleteTitle = lockedByTrip
-    ? `Used in trip: ${tripNames.join(", ")} — delete that trip in My Trips first to delete this trail`
+    ? `Used in route: ${tripNames.join(", ")} — delete that route in Route Builder first to delete this trail`
     : `Delete "${p.name || "trail"}" from My Trails`;
   const deleteBtnHtml = allowDelete
     ? `<button class="btn btn-sm btn-ghost ${lockedByTrip ? "btn-icon-trash-locked" : "btn-danger-ghost"} explore-row-del-btn btn-icon-trash" type="button" ${lockedByTrip ? "disabled" : ""} title="${escapeHtml(deleteTitle)}" aria-label="${escapeHtml(lockedByTrip ? `Cannot delete ${p.name || "trail"} while used in trip ${tripNames.join(", ")}` : `Delete ${p.name || "trail"}`)}" data-action="delete-explore-trail" data-id="${libIdAttr}" data-key="${safeKey}">${TRASH_ICON_SVG}</button>`
@@ -6181,7 +6181,7 @@ function renderExploreSidebarList(decorated) {
     const tripNames = (typeof tripsState !== "undefined" && tripsState.memberships?.[String(t.id)]) || [];
     const lockedByTrip = tripNames.length > 0;
     const delTitle = lockedByTrip
-      ? `Used in trip: ${tripNames.join(", ")} — delete that trip in My Trips first to delete this pin`
+      ? `Used in route: ${tripNames.join(", ")} — delete that route in Route Builder first to delete this pin`
       : `Delete "${t.name || "pin"}" from My Pins`;
     return `
       <div class="explore-trail-row" data-pin-id="${Number(t.id)}" style="cursor:pointer;">
@@ -6225,8 +6225,8 @@ function renderExploreSidebarList(decorated) {
   };
 
   listEl.innerHTML =
-    renderSection("trips", "My Trips", "🗺", tripsItems, {
-      emptyHint: "No saved My Trips plans in this view",
+    renderSection("trips", "My Routes", "🗺", tripsItems, {
+      emptyHint: "No saved Route Builder routes in this view",
       allowDelete: true,
     }) +
     renderSection("pins", "My Pins", "📍", _expPinRows, {
@@ -13979,7 +13979,7 @@ window.openDeleteTrailModal = (id, fallbackName) => {
   const t = (state.trails || []).find((x) => x.id === id);
   const tripNames = (typeof tripsState !== "undefined" && tripsState.memberships?.[String(id)]) || [];
   if (tripNames.length) {
-    toast(`Cannot delete "${(t && t.name) || fallbackName || "this trail"}" while it is used in trip: ${tripNames.join(", ")}. Delete that trip in My Trips first.`, "warn");
+    toast(`Cannot delete "${(t && t.name) || fallbackName || "this trail"}" while it is used in route: ${tripNames.join(", ")}. Delete that route in Route Builder first.`, "warn");
     return;
   }
   pendingDeleteTrailId = id;
@@ -15289,7 +15289,7 @@ function showPinPopup(targetMap, pinObj, lngLat) {
   const tripNames = (typeof tripsState !== "undefined" && tripsState.memberships?.[String(pinObj.id)]) || [];
   const locked = tripNames.length > 0;
   const delTitle = locked
-    ? `Used in trip: ${tripNames.join(", ")} — delete that trip in My Trips first to delete this pin`
+    ? `Used in route: ${tripNames.join(", ")} — delete that route in Route Builder first to delete this pin`
     : "Delete pin";
   const html = `
     <div class="popup-title">📍 ${escapeHtml(pinObj.name)}</div>
@@ -16425,8 +16425,8 @@ function renderTripsList() {
       <div class="muted small">📅 ${escapeHtml(_tripDateLabel(trip))}${trip.area_label ? ` • 📍 ${escapeHtml(trip.area_label)}` : ""}</div>
       <div class="trip-card-stats">
         <span>${trip.trail_count} trail${trip.trail_count === 1 ? "" : "s"}</span>
-        <span>${fmtDist(trip.total_distance_km)}</span>
-        <span class="muted">↗ ${fmtElev(trip.total_elevation_gain_m)}</span>
+        <span>${fmtDist(trip.combined_distance_km ?? trip.total_distance_km)}</span>
+        <span class="muted">↗ ${fmtElev(trip.combined_elevation_gain_m ?? trip.total_elevation_gain_m)}</span>
         ${trip.total_est_minutes ? `<span title="Estimated total moving time at your pace settings">⏱ ~${escapeHtml(fmtRawDuration(trip.total_est_minutes))}</span>` : ""}
       </div>
       ${trip.notes ? `<p class="trip-card-notes">${escapeHtml(trip.notes)}</p>` : ""}
@@ -16621,14 +16621,17 @@ function renderTripDetail(fitMap = true) {
   if (!trip) return;
   document.getElementById("trip-detail-name").textContent = `🧳 ${trip.name}`;
   const okConns = (trip.connectors || []).filter((c) => c.status === "ok");
+  const hasConnDist = okConns.length > 0 && Number(trip.connector_distance_km || 0) > 0;
+  const shownDist = hasConnDist ? (trip.combined_distance_km ?? trip.total_distance_km) : trip.total_distance_km;
+  const shownGain = hasConnDist ? (trip.combined_elevation_gain_m ?? trip.total_elevation_gain_m) : trip.total_elevation_gain_m;
   const meta = [
     `📅 ${_tripDateLabel(trip)}`,
     trip.area_label ? `📍 ${trip.area_label}` : "",
     `${trip.trail_count} trail${trip.trail_count === 1 ? "" : "s"}`,
-    fmtDist(trip.total_distance_km),
-    `↗ ${fmtElev(trip.total_elevation_gain_m)}`,
+    fmtDist(shownDist),
+    `↗ ${fmtElev(shownGain)}`,
     trip.total_est_minutes ? `⏱ ~${fmtRawDuration(trip.total_est_minutes)} moving` : "",
-    okConns.length ? `+ ${okConns.length} connector${okConns.length === 1 ? "" : "s"} (${fmtDist(trip.connector_distance_km)})` : "",
+    hasConnDist ? `(${fmtDist(trip.total_distance_km)} trails + ${fmtDist(trip.connector_distance_km)} connectors)` : "",
     trip.archived ? "Archived" : "",
   ].filter(Boolean).join("  •  ");
   document.getElementById("trip-detail-meta").textContent = meta;
