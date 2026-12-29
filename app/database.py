@@ -1335,7 +1335,10 @@ def upsert_gpx_health(
 
 
 def list_gpx_health_issues(include_dismissed: bool = False) -> list[dict[str, Any]]:
-    where = "WHERE h.status <> 'ok'" + ("" if include_dismissed else " AND h.dismissed = 0")
+    where = (
+        "WHERE h.status <> 'ok' AND LOWER(t.source) <> 'pin'"
+        + ("" if include_dismissed else " AND h.dismissed = 0")
+    )
     with get_db() as conn:
         rows = conn.execute(
             f"""

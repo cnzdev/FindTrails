@@ -458,7 +458,10 @@ class GpxHealthChecker:
                 trails = list_trails(include_geojson=False)
                 checked_map = get_checked_health_hashes()
                 to_check = [
-                    t for t in trails if checked_map.get(int(t["id"])) != str(t.get("sha256") or "")
+                    t
+                    for t in trails
+                    if str(t.get("source") or "").lower() != "pin"
+                    and checked_map.get(int(t["id"])) != str(t.get("sha256") or "")
                 ]
                 if not to_check:
                     self._running = False

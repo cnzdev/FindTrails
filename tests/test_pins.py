@@ -147,6 +147,14 @@ def test_pin_crud_geocode_and_pin_to_pin_trip_gpx(tmp_path: Path, monkeypatch) -
     bad_upd = client.patch(f"/api/pins/{pin2['id']}", headers=hdr, json={"name": "   "})
     assert bad_upd.status_code == 422
 
+    # Pins must never surface in GPX Health "Needs Attention" even if a legacy health row exists
+    database.upsert_gpx_health(
+        pin1["id"], pin1["sha256"], "error",
+        [{"code": "too_few_points", "severity": "error", "message": "Contains fewer than 2 valid GPS points"}],
+        False,
+    )
+    assert database.list_gpx_health_issues(include_dismissed=True) == []
+
 
 def test_frontend_pin_ui_and_drag_wiring() -> None:
     root = Path(__file__).resolve().parents[1]
