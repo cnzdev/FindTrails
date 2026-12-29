@@ -16260,7 +16260,7 @@ const tripsState = {
   areaCandidates: [],
   areaLoading: false,
   focusedCandidateKey: null,
-  cutSession: null, // { trailId, name, coordinates, cumulativeKm, cutIdx, isTrimmed }
+  cutSession: null, // { trailId, name, coordinates, cumulativeKm, cutIdx, cutIdx2, activeCut, isTrimmed }
   reversalProposals: null, // proposals awaiting user acknowledgement
   memberHistory: new Map(), // trailId -> [{ trailId, trim_start_idx, trim_end_idx, reversed, label }]
   editingMemberContext: null, // { tripId, trailId, snapshot } while GPX Editor is open from Planner
@@ -17509,6 +17509,11 @@ function _ensureTripMap() {
       id: "trip-cut-part2", type: "line", source: "trip-cut-preview",
       filter: ["==", ["get", "part"], 2],
       paint: { "line-color": "#fb923c", "line-width": 4.5, "line-dasharray": [2, 1.4], "line-opacity": 0.95 },
+    });
+    tripsState.map.addLayer({
+      id: "trip-cut-middle", type: "line", source: "trip-cut-preview",
+      filter: ["==", ["get", "part"], 3],
+      paint: { "line-color": "#4ade80", "line-width": 6, "line-opacity": 0.98 },
     });
     tripsState.map.addLayer({
       id: "trip-cut-point", type: "circle", source: "trip-cut-preview",
@@ -19812,13 +19817,23 @@ async function startTripTrailCut(trailId) {
       : geom.trim_start_idx != null && geom.trim_start_idx > 0 && geom.trim_start_idx < coords.length - 1
         ? geom.trim_start_idx
         : Math.floor(coords.length / 2);
+    // Reopening Cut on a trail already trimmed to a middle slice restores
+    // both trim bounds as the two cut points, so the slice can be adjusted
+    // at either end. A trim touching either end is a Part 1 / Part 2 cut and
+    // keeps the original single-dot behaviour (defaultCut above).
+    const isMiddleTrim = geom.trim_start_idx != null && geom.trim_end_idx != null
+      && geom.trim_start_idx > 0 && geom.trim_end_idx < coords.length - 1
+      && geom.trim_end_idx > geom.trim_start_idx;
+    const clampIdx = (v) => Math.max(1, Math.min(coords.length - 2, v));
     tripsState.cutSession = {
       trailId,
       name: geom.name || member.name,
       coordinates: coords,
       cumulativeKm: geom.cumulative_km || [],
       segmentBreaks: Array.isArray(geom.segment_breaks) ? geom.segment_breaks : [],
-      cutIdx: Math.max(1, Math.min(coords.length - 2, defaultCut)),
+      cutIdx: clampIdx(defaultCut),
+      cutIdx2: isMiddleTrim ? clampIdx(geom.trim_end_idx) : null,
+      activeCut: 1,
       isTrimmed: Boolean(member.is_trimmed),
     };
     renderTripDetail(false);
@@ -19846,9 +19861,18 @@ function _handleTripCutMapClick(lngLat) {
       bestIdx = i;
     }
   }
-  cs.cutIdx = bestIdx;
+  if (cs.activeCut === 2) cs.cutIdx2 = bestIdx;
+  else cs.cutIdx = bestIdx;
   _renderTripCutBanner();
   _updateTripCutMapSource();
+}
+
+// Ordered [lo, hi] cut range when two cut points are set, else null.
+function _cutRange(cs) {
+  if (!cs || typeof cs.cutIdx !== "number" || typeof cs.cutIdx2 !== "number") return null;
+  const lo = Math.min(cs.cutIdx, cs.cutIdx2);
+  const hi = Math.max(cs.cutIdx, cs.cutIdx2);
+  return hi > lo ? [lo, hi] : null;
 }
 
 function _buildCutGeometry(coords, startIdx, endIdx, segmentBreaks) {
@@ -19880,13 +19904,27 @@ function _updateTripCutMapSource() {
     src.setData({ type: "FeatureCollection", features: [] });
     return;
   }
-  const geom1 = _buildCutGeometry(cs.coordinates, 0, cs.cutIdx, cs.segmentBreaks);
-  const geom2 = _buildCutGeometry(cs.coordinates, cs.cutIdx, cs.coordinates.length - 1, cs.segmentBreaks);
-  const cutPt = cs.coordinates[cs.cutIdx];
+  const range = _cutRange(cs);
   const features = [];
-  if (geom1) features.push({ type: "Feature", geometry: geom1, properties: { part: 1 } });
-  if (geom2) features.push({ type: "Feature", geometry: geom2, properties: { part: 2 } });
-  if (cutPt) features.push({ type: "Feature", geometry: { type: "Point", coordinates: cutPt }, properties: { part: 0 } });
+  if (range) {
+    const [lo, hi] = range;
+    const geom1 = _buildCutGeometry(cs.coordinates, 0, lo, cs.segmentBreaks);
+    const geomMid = _buildCutGeometry(cs.coordinates, lo, hi, cs.segmentBreaks);
+    const geom2 = _buildCutGeometry(cs.coordinates, hi, cs.coordinates.length - 1, cs.segmentBreaks);
+    if (geom1) features.push({ type: "Feature", geometry: geom1, properties: { part: 1 } });
+    if (geomMid) features.push({ type: "Feature", geometry: geomMid, properties: { part: 3 } });
+    if (geom2) features.push({ type: "Feature", geometry: geom2, properties: { part: 2 } });
+    for (const idx of [lo, hi]) {
+      features.push({ type: "Feature", geometry: { type: "Point", coordinates: cs.coordinates[idx] }, properties: { part: 0 } });
+    }
+  } else {
+    const geom1 = _buildCutGeometry(cs.coordinates, 0, cs.cutIdx, cs.segmentBreaks);
+    const geom2 = _buildCutGeometry(cs.coordinates, cs.cutIdx, cs.coordinates.length - 1, cs.segmentBreaks);
+    const cutPt = cs.coordinates[cs.cutIdx];
+    if (geom1) features.push({ type: "Feature", geometry: geom1, properties: { part: 1 } });
+    if (geom2) features.push({ type: "Feature", geometry: geom2, properties: { part: 2 } });
+    if (cutPt) features.push({ type: "Feature", geometry: { type: "Point", coordinates: cutPt }, properties: { part: 0 } });
+  }
   src.setData({ type: "FeatureCollection", features });
 }
 
@@ -19901,20 +19939,35 @@ function _renderTripCutBanner() {
   }
   const cum = cs.cumulativeKm;
   const totalKm = cum.length ? cum[cum.length - 1] : 0;
-  const part1Km = cum.length > cs.cutIdx ? cum[cs.cutIdx] : 0;
-  const part2Km = Math.max(0, totalKm - part1Km);
+  const kmAt = (idx) => (cum.length > idx ? cum[idx] : 0);
+  const range = _cutRange(cs);
+  const part1Km = range ? kmAt(range[0]) : kmAt(cs.cutIdx);
+  const midKm = range ? Math.max(0, kmAt(range[1]) - kmAt(range[0])) : 0;
+  const part2Km = range ? Math.max(0, totalKm - kmAt(range[1])) : Math.max(0, totalKm - part1Km);
+  const activeLabel = cs.activeCut === 2 ? "Cut 2" : "Cut 1";
   el.classList.remove("hidden");
   el.innerHTML = `
     <div>
       <strong>✂ Split / Cut "${escapeHtml(cs.name)}"</strong>
-      <span class="muted small"> — Click any point along the trail on the map to move the red cut dot, then choose which section to keep in this plan (original GPX in My Trails is untouched).</span>
+      <span class="muted small"> — Click any point along the trail on the map to move the active red cut dot (${activeLabel}), then choose which section to keep in this plan. Set two cut points to keep just the middle section (original GPX in My Trails is untouched).</span>
+    </div>
+    <div class="trip-banner-actions">
+      <button class="btn btn-sm ${cs.activeCut === 1 ? "btn-primary" : ""}" type="button" data-trip-action="cut-target-1">✂ Move Cut 1</button>
+      ${typeof cs.cutIdx2 === "number"
+        ? `<button class="btn btn-sm ${cs.activeCut === 2 ? "btn-primary" : ""}" type="button" data-trip-action="cut-target-2">✂ Move Cut 2</button>`
+        : `<button class="btn btn-sm" type="button" data-trip-action="cut-add-second">＋ Add Cut 2 (keep middle)</button>`}
+      ${typeof cs.cutIdx2 === "number" ? `<button class="btn btn-sm btn-ghost" type="button" data-trip-action="cut-clear-second">✕ Clear Cut 2</button>` : ""}
     </div>
     <div class="trip-banner-actions">
       <button class="btn btn-sm btn-primary" type="button" data-trip-action="cut-keep-part1" style="background:#0891b2;border-color:#22d3ee;">
-        Keep Cyan Part 1 (Start → Cut • ${fmtDist(part1Km)})
+        Keep Cyan Part 1 (Start → Cut${range ? " 1" : ""} • ${fmtDist(part1Km)})
       </button>
+      ${range ? `
+      <button class="btn btn-sm btn-primary" type="button" data-trip-action="cut-keep-middle" style="background:#16a34a;border-color:#4ade80;">
+        Keep Green Middle (Cut 1 → Cut 2 • ${fmtDist(midKm)})
+      </button>` : ""}
       <button class="btn btn-sm btn-primary" type="button" data-trip-action="cut-keep-part2" style="background:#c2410c;border-color:#fb923c;">
-        Keep Amber Part 2 (Cut → End • ${fmtDist(part2Km)})
+        Keep Amber Part 2 (Cut${range ? " 2" : ""} → End • ${fmtDist(part2Km)})
       </button>
       ${cs.isTrimmed ? `<button class="btn btn-sm" type="button" data-trip-action="cut-restore-full">↺ Restore Full Uncut Trail</button>` : ""}
       <button class="btn btn-sm btn-ghost" type="button" data-trip-action="cut-cancel">Cancel</button>
@@ -20072,21 +20125,29 @@ async function _applyTripCutChoice(which) {
   const cs = tripsState.cutSession;
   const trip = tripsState.current;
   if (!cs || !trip) return;
+  const range = _cutRange(cs);
+  // Keep Middle needs two distinct cut points; without them do nothing
+  // (in particular, never fall through to the restore/reset branch).
+  if (which === "middle" && !range) return;
   const member = (trip.trails || []).find((m) => m.id === cs.trailId);
   if (member) {
-    _pushTripMemberUndo(member, which === "restore" ? "Restore Full Trail" : "Cut");
+    _pushTripMemberUndo(member, which === "restore" ? "Restore Full Trail" : which === "middle" ? "Keep Middle" : "Cut");
   }
   let fields;
+  const lo = range ? range[0] : cs.cutIdx;
+  const hi = range ? range[1] : cs.cutIdx;
   if (which === "part1") {
-    fields = { trim_start_idx: 0, trim_end_idx: cs.cutIdx };
+    fields = { trim_start_idx: 0, trim_end_idx: lo };
   } else if (which === "part2") {
-    fields = { trim_start_idx: cs.cutIdx, trim_end_idx: cs.coordinates.length - 1 };
+    fields = { trim_start_idx: hi, trim_end_idx: cs.coordinates.length - 1 };
+  } else if (which === "middle") {
+    fields = { trim_start_idx: lo, trim_end_idx: hi };
   } else {
     fields = { reset_trim: true };
   }
   tripsState.cutSession = null;
   await _patchTripMember(cs.trailId, fields);
-  toast(which === "restore" ? `Restored full "${cs.name}"` : `Cut "${cs.name}" — cut point is now the new trail endpoint in this plan`);
+  toast(which === "restore" ? `Restored full "${cs.name}"` : which === "middle" ? `Kept the middle section of "${cs.name}" in this plan` : `Cut "${cs.name}" — cut point is now the new trail endpoint in this plan`);
 }
 
 async function _toggleTripMemberReverse(trailId) {
@@ -21157,6 +21218,34 @@ document.addEventListener("click", (e) => {
     _applyTripCutChoice("part1");
   } else if (action === "cut-keep-part2") {
     _applyTripCutChoice("part2");
+  } else if (action === "cut-keep-middle") {
+    _applyTripCutChoice("middle");
+  } else if (action === "cut-target-1") {
+    if (tripsState.cutSession) {
+      tripsState.cutSession.activeCut = 1;
+      _renderTripCutBanner();
+    }
+  } else if (action === "cut-target-2") {
+    if (tripsState.cutSession && typeof tripsState.cutSession.cutIdx2 === "number") {
+      tripsState.cutSession.activeCut = 2;
+      _renderTripCutBanner();
+    }
+  } else if (action === "cut-add-second") {
+    if (tripsState.cutSession) {
+      const cs = tripsState.cutSession;
+      if (typeof cs.cutIdx2 !== "number") cs.cutIdx2 = cs.cutIdx;
+      cs.activeCut = 2;
+      _renderTripCutBanner();
+      _updateTripCutMapSource();
+      toast("Cut 2 added — click a point on the trail to place it, then Keep Green Middle");
+    }
+  } else if (action === "cut-clear-second") {
+    if (tripsState.cutSession) {
+      tripsState.cutSession.cutIdx2 = null;
+      tripsState.cutSession.activeCut = 1;
+      _renderTripCutBanner();
+      _updateTripCutMapSource();
+    }
   } else if (action === "cut-restore-full") {
     _applyTripCutChoice("restore");
   } else if (action === "cut-cancel") {
