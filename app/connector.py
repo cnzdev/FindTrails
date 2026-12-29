@@ -1848,7 +1848,7 @@ def search_corridor_bounds(
     s_lat, s_lon = float(start[0]), float(start[1])
     e_lat, e_lon = float(end[0]), float(end[1])
     direct_m = haversine_m(s_lat, s_lon, e_lat, e_lon)
-    if direct_m <= 30.0 or direct_m > rules.max_distance_miles * MILES_TO_M:
+    if direct_m <= 8.0 or direct_m > rules.max_distance_miles * MILES_TO_M:
         return None
     # Padded corridor bounding box gives lateral room to contour around
     # peaks or reach bridges.
@@ -2040,7 +2040,7 @@ def solve_connector_variants_on_data(
     e_lat, e_lon = float(end[0]), float(end[1])
     direct_m = haversine_m(s_lat, s_lon, e_lat, e_lon)
     cap_m = rules.max_distance_miles * MILES_TO_M
-    if direct_m <= 30.0 or direct_m > cap_m:
+    if direct_m <= 8.0 or direct_m > cap_m:
         base = solve_connector_on_data(start, end, rules, dem_sampler=dem_sampler,
                                        extra_warnings=warnings)
         out = [base]
@@ -2128,7 +2128,7 @@ def solve_connector_on_data(
     e_lat, e_lon = float(end[0]), float(end[1])
     direct_m = haversine_m(s_lat, s_lon, e_lat, e_lon)
     cap_m = rules.max_distance_miles * MILES_TO_M
-    if direct_m <= 30.0:
+    if direct_m <= 8.0:
         e0_raw = dem_sampler(s_lat, s_lon) if dem_sampler else None
         e1_raw = dem_sampler(e_lat, e_lon) if dem_sampler else e0_raw
         if e0_raw is not None:
@@ -2152,7 +2152,7 @@ def solve_connector_on_data(
             status="ok", coordinates=coords, distance_km=round(direct_m / 1000.0, 3),
             elevation_gain_m=round(gain, 1), elevation_loss_m=round(loss, 1),
             max_grade_pct=grade,
-            on_network_pct=100.0, summary="Direct trailhead junction (< 30 m gap)",
+            on_network_pct=100.0, summary="Direct trailhead junction (< 8 m gap)",
             warnings=warnings)
     if direct_m > cap_m:
         mi = direct_m * M_TO_MILES
@@ -2355,7 +2355,7 @@ async def compute_connector(
     s_lat, s_lon = float(start[0]), float(start[1])
     e_lat, e_lon = float(end[0]), float(end[1])
     direct_m = haversine_m(s_lat, s_lon, e_lat, e_lon)
-    if direct_m > rules.max_distance_miles * MILES_TO_M or direct_m <= 30.0:
+    if direct_m > rules.max_distance_miles * MILES_TO_M or direct_m <= 8.0:
         return solve_connector_on_data(start, end, rules)
 
     corridor = search_corridor_bounds(start, end, rules)
@@ -2407,7 +2407,7 @@ async def compute_connector_variants(
     s_lat, s_lon = float(start[0]), float(start[1])
     e_lat, e_lon = float(end[0]), float(end[1])
     direct_m = haversine_m(s_lat, s_lon, e_lat, e_lon)
-    if direct_m > rules.max_distance_miles * MILES_TO_M or direct_m <= 30.0:
+    if direct_m > rules.max_distance_miles * MILES_TO_M or direct_m <= 8.0:
         return solve_connector_variants_on_data(start, end, rules)
     corridor = search_corridor_bounds(start, end, rules)
     assert corridor is not None

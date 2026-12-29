@@ -16624,7 +16624,7 @@ function _connectorUsedTrailsHtml(conn, legIdx) {
   return `<div class="connector-used-trails"><span class="connector-used-label">Trails used:</span> ${items}</div>`;
 }
 
-const TRIP_DIRECT_JUNCTION_M = 30;
+const TRIP_DIRECT_JUNCTION_M = 8;
 
 function _tripLegGapMeters(trailA, trailB) {
   if (!trailA || !trailB) return null;

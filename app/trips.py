@@ -1431,7 +1431,7 @@ def preview_trip_reversals(
             float(prev_b["effective_start_lat"]),
             float(prev_b["effective_start_lon"]),
         )
-        prev_connected = (prev_conn is not None and prev_conn.get("status") == "ok") or prev_gap <= 30.0
+        prev_connected = (prev_conn is not None and prev_conn.get("status") == "ok") or prev_gap <= 8.0
         if not prev_connected:
             allowed_ids.add(int(trails[leg_index]["id"]))
     return [p for p in proposals if int(p["trail_id"]) in allowed_ids]
