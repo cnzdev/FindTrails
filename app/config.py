@@ -17,6 +17,39 @@ IS_FROZEN = bool(getattr(sys, "frozen", False))
 BUNDLE_ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
+
+def configure_ssl_certificates() -> str | None:
+    """Ensure OpenSSL / httpx can locate root CA certificates on macOS/Linux builds.
+
+    httpx >= 0.28 dropped ``import certifi`` in favor of ``ssl.create_default_context()``.
+    Windows loads root CAs from Windows CryptoAPI, whereas frozen macOS PyInstaller apps
+    built with GitHub Actions ``setup-python`` carry a runner-local OpenSSL ``cafile``
+    path that does not exist on end-user Macs unless ``SSL_CERT_FILE`` is configured.
+    """
+    import ssl
+
+    paths = ssl.get_default_verify_paths()
+    if paths.cafile and Path(paths.cafile).is_file():
+        return paths.cafile
+
+    candidates: list[str] = []
+    try:
+        import certifi
+
+        candidates.append(certifi.where())
+    except Exception:
+        pass
+    if sys.platform == "darwin":
+        candidates.append("/etc/ssl/cert.pem")
+    for cand in candidates:
+        if cand and Path(cand).is_file():
+            os.environ.setdefault("SSL_CERT_FILE", cand)
+            return cand
+    return None
+
+
+configure_ssl_certificates()
+
 if IS_FROZEN:
     # Store user trails and DB in writable Documents\FindTrails when installed in Program Files
     USER_APP_ROOT = Path.home() / "Documents" / "FindTrails"

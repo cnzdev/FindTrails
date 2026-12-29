@@ -4,10 +4,12 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 datas = [
     ("../app/static", "app/static"),
 ]
+datas += collect_data_files("certifi")
 datas += collect_data_files("reverse_geocoder")
 datas += collect_data_files("pycountry")
 
 hiddenimports = [
+    "certifi",
     "segno",
     "uvicorn.logging",
     "uvicorn.loops",

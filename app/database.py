@@ -191,10 +191,32 @@ def init_db() -> None:
                 west REAL NOT NULL,
                 east REAL NOT NULL,
                 trail_count INTEGER NOT NULL DEFAULT 0,
-                scanned_at TEXT NOT NULL
+                scanned_at TEXT NOT NULL,
+                unnamed_verified INTEGER NOT NULL DEFAULT 0
             )
             """
         )
+        scanned_cols = {r["name"] for r in conn.execute("PRAGMA table_info(scanned_tiles)").fetchall()}
+        if "unnamed_verified" not in scanned_cols:
+            conn.execute(
+                "ALTER TABLE scanned_tiles ADD COLUMN unnamed_verified INTEGER NOT NULL DEFAULT 0"
+            )
+            # Heal `:unnamed` tile entries from v1.0.55-v1.0.62 that were marked scanned
+            # when Overpass/OSM failed and yielded zero `osm_unnamed` trails.
+            conn.execute(
+                """
+                DELETE FROM scanned_tiles
+                WHERE tile_key LIKE '%:unnamed'
+                  AND NOT EXISTS (
+                    SELECT 1 FROM discovered_cache d
+                    WHERE d.source = 'osm_unnamed'
+                      AND d.max_lat >= scanned_tiles.south
+                      AND d.min_lat <= scanned_tiles.north
+                      AND d.max_lon >= scanned_tiles.west
+                      AND d.min_lon <= scanned_tiles.east
+                  )
+                """
+            )
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS trips (

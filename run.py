@@ -18,25 +18,59 @@ from app.security import get_or_create_token
 RUNTIME_FILE = DATA_DIR / "runtime.json"
 
 
-def _is_our_server(url: str) -> bool:
+def _server_health_payload(url: str) -> dict | None:
     try:
         with urllib.request.urlopen(f"{url}/api/health", timeout=0.8) as resp:
             if resp.status == 200:
                 payload = json.loads(resp.read().decode("utf-8"))
-                return payload.get("app") in ("findtrails", "gps-trail-manager")
+                if payload.get("app") in ("findtrails", "gps-trail-manager"):
+                    return payload
     except Exception:
-        return False
-    return False
+        return None
+    return None
 
 
-def _get_existing_instance_url() -> str | None:
+def _is_our_server(url: str) -> bool:
+    return _server_health_payload(url) is not None
+
+
+def _shutdown_stale_instance(url: str) -> None:
+    """Ask an older running FindTrails daemon (e.g. after replacing FindTrails.app on macOS) to exit."""
+    try:
+        req = urllib.request.Request(
+            f"{url}/api/shutdown",
+            data=b"{}",
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "x-findtrails-token": get_or_create_token(),
+            },
+        )
+        with urllib.request.urlopen(req, timeout=1.5):
+            pass
+    except Exception:
+        return
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        if not _is_our_server(url):
+            break
+        time.sleep(0.15)
+
+
+def _get_existing_instance_url(expected_version: str | None = None) -> str | None:
     if not RUNTIME_FILE.exists():
         return None
     try:
         info = json.loads(RUNTIME_FILE.read_text(encoding="utf-8"))
         url = info.get("url")
-        if url and _is_our_server(url):
-            return url
+        if url:
+            payload = _server_health_payload(url)
+            if payload is not None:
+                running_ver = str(payload.get("version") or "").strip()
+                if expected_version and running_ver and running_ver != expected_version:
+                    _shutdown_stale_instance(url)
+                    return None
+                return url
     except Exception:
         pass
     return None
@@ -104,8 +138,8 @@ def main() -> None:
     parser.add_argument("--verbose", action="store_true", help="Show detailed HTTP request logs")
     args = parser.parse_args()
 
-    # 1. If our own FindTrails server is already running, reuse it instead of spawning a duplicate
-    existing_url = _get_existing_instance_url()
+    # 1. If our own FindTrails server (matching version) is already running, reuse it instead of spawning a duplicate
+    existing_url = _get_existing_instance_url(expected_version=APP_VERSION)
     if existing_url:
         print(f"FindTrails is already running at {existing_url}")
         if not args.no_browser:

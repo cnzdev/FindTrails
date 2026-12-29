@@ -502,28 +502,29 @@ async def _fetch_osm_elements_adaptive(
     east: float,
     sem: asyncio.Semaphore,
     depth: int = 0,
-) -> list[dict[str, Any]]:
+) -> list[dict[str, Any]] | None:
     """
     Fallback OSM /api/0.6/map.json fetcher: ONLY subdivides on HTTP 400 (50k-node limit),
-    never on 429/403/503 throttling, and caps recursion at depth=1 to avoid long stalls.
+    never on 429/403/503/509 throttling, and caps recursion at depth=1 to avoid long stalls.
+    Returns None when the fetch failed so callers do not cache failed tiles as empty.
     """
     try:
         async with sem:
             return await fetch_osm_bbox_elements(south, north, west, east)
     except httpx.HTTPStatusError as exc:
         code = exc.response.status_code
-        if code in (429, 403, 503):
+        if code in (429, 403, 503, 509):
             _record_host_throttle("osm", code, exc.response.headers.get("Retry-After"))
             raise _SourceThrottledError("osm", code) from exc
         if code != 400 or depth >= 1:
-            return []
+            return None
     except Exception:
-        return []
+        return None
 
     lat_span = north - south
     lon_span = east - west
     if lat_span < 0.025 and lon_span < 0.025:
-        return []
+        return None
     mid_lat = (south + north) / 2.0
     mid_lon = (west + east) / 2.0
     quads = [
@@ -537,12 +538,16 @@ async def _fetch_osm_elements_adaptive(
         return_exceptions=True,
     )
     merged: dict[tuple[str, Any], dict[str, Any]] = {}
+    any_quad_ok = False
     for res in sub_results:
         if isinstance(res, _SourceThrottledError):
             raise res
         if isinstance(res, list):
+            any_quad_ok = True
             for el in res:
                 merged[(str(el.get("type", "")), el.get("id"))] = el
+    if not any_quad_ok:
+        return None
     return list(merged.values())
 
 
@@ -560,6 +565,7 @@ async def _scan_osm_bbox(
     _check_host_cooldown("osm")
     sem = _get_host_semaphore("osm")
     elements: list[dict[str, Any]] | None = None
+    overpass_exc: Exception | None = None
 
     # Fast path: Overpass API filters to named/ref trails (and optionally unnamed dirt trails) server-side
     try:
@@ -572,12 +578,20 @@ async def _scan_osm_bbox(
         if code in (429, 403, 503):
             _record_host_throttle("osm", code, exc.response.headers.get("Retry-After"))
             raise _SourceThrottledError("osm", code) from exc
+        overpass_exc = exc
         elements = None
-    except Exception:
+    except Exception as exc:
+        overpass_exc = exc
         elements = None
 
     if elements is None:
         elements = await _fetch_osm_elements_adaptive(south, north, west, east, sem)
+    if elements is None:
+        # Both Overpass and OSM v0.6 map.json failed: propagate failure so this tile
+        # (and especially `{tile_key}:unnamed`) is NOT marked scanned with 0 trails.
+        if overpass_exc is not None:
+            raise overpass_exc
+        raise RuntimeError("OpenStreetMap trail fetch failed")
     if not elements:
         return []
     loop = asyncio.get_running_loop()
@@ -2131,6 +2145,7 @@ async def stream_explore_bbox(
 
     source_counts: dict[str, int] = {}
     throttled_sources: list[str] = []
+    failed_sources: list[str] = []
     osm_ok = False
     any_succeeded = False
     total_records = 0
@@ -2158,6 +2173,12 @@ async def stream_explore_bbox(
                 continue
             if isinstance(res, Exception):
                 source_counts[label] = 0
+                err_tag = (
+                    f"{label} ({res.response.status_code})"
+                    if isinstance(res, httpx.HTTPStatusError)
+                    else f"{label} ({type(res).__name__})"
+                )
+                failed_sources.append(err_tag)
                 yield {
                     "event": "source",
                     "tile_key": tile_key,
@@ -2166,6 +2187,7 @@ async def stream_explore_bbox(
                     "total_sources": total_sources,
                     "count": 0,
                     "throttled": None,
+                    "failed": err_tag,
                     "geojson": {"type": "FeatureCollection", "features": []},
                 }
                 continue
@@ -2218,4 +2240,5 @@ async def stream_explore_bbox(
         "newly_cached": newly_cached,
         "source_counts": source_counts,
         "throttled_sources": throttled_sources,
+        "failed_sources": failed_sources,
     }

@@ -5580,7 +5580,7 @@ function exploreBboxInfo() {
   const { south, north, west, east } = box;
   const latSpan = Math.abs(north - south);
   const lonSpan = Math.abs(east - west);
-  const ok = latSpan <= 0.65 && lonSpan <= 0.75 && zoom >= 9.5;
+  const ok = latSpan <= 0.85 && lonSpan <= 1.05 && zoom >= 9.5;
   return { south, north, west, east, latSpan, lonSpan, zoom, ok };
 }
 
@@ -6702,13 +6702,15 @@ function renderExploreActiveTiles() {
 
 function _exploreBboxKey(info) {
   // Key on the 0.08-degree explore tile set actually planned (plus zoom
-  // bucket for decimation), not raw bounds: rotate/pitch-only moveends
-  // that don't change the tile set no longer retrigger a scan.
+  // bucket for decimation and unnamed-trail toggle), not raw bounds:
+  // rotate/pitch-only moveends that don't change the tile set no longer
+  // retrigger a scan, while toggling unnamed trails always invalidates.
   const t = 0.08;
   return [
     Math.floor(info.south / t), Math.floor(info.west / t),
     Math.floor((info.north - 1e-9) / t), Math.floor((info.east - 1e-9) / t),
     Math.round(info.zoom),
+    typeof _exploreIncludeUnnamed === "function" && _exploreIncludeUnnamed() ? 1 : 0,
   ].join(",");
 }
 
@@ -6821,6 +6823,7 @@ async function runExploreScan(refresh = false) {
   let allFromCache = true;
   const aggSources = {};
   const throttledSet = new Set();
+  const failedSet = new Set();
   let truncationNote = "";
 
   try {
@@ -6987,6 +6990,9 @@ async function runExploreScan(refresh = false) {
                     wasThrottled = true;
                     throttledSet.add(evt.throttled);
                   }
+                  if (evt.failed) {
+                    failedSet.add(evt.failed);
+                  }
                   mergeChunkFeatures(evt.geojson?.features);
                   updateStreamProgressUI();
                 } else if (evt.event === "done") {
@@ -6996,6 +7002,9 @@ async function runExploreScan(refresh = false) {
                   for (const ts of evt.throttled_sources || []) {
                     wasThrottled = true;
                     throttledSet.add(ts);
+                  }
+                  for (const fs of evt.failed_sources || []) {
+                    failedSet.add(fs);
                   }
                 } else if (evt.event === "error") {
                   throw new Error(evt.detail || "Explore stream error");
@@ -7035,9 +7044,11 @@ async function runExploreScan(refresh = false) {
 
     if (myToken !== exploreScanToken) return;
     if (exploreFeatures.length === 0) {
+      const failNote =
+        failedSet.size > 0 ? ` (⚠ source errors: ${[...failedSet].join(", ")})` : "";
       badge.textContent = allFromCache
         ? "No public trails in this cached area — pan/zoom or click ↻ Refresh"
-        : "No public trails found in this view — pan/zoom or click ↻ Refresh";
+        : `No public trails found in this view${failNote} — pan/zoom or click ↻ Refresh`;
     } else if (allFromCache) {
       badge.textContent = `Showing ${exploreFeatures.length} trail(s) from local cache${truncationNote} (click ↻ Refresh to re-scan)`;
     } else {
@@ -7047,7 +7058,9 @@ async function runExploreScan(refresh = false) {
       const cacheNote = cachedTiles > 0 ? ` • ${cachedTiles} tile(s) from cache` : "";
       const throttleNote =
         throttledSet.size > 0 ? ` • ⚠ Throttled: ${[...throttledSet].join(", ")}` : "";
-      badge.textContent = `Found ${exploreFeatures.length} trail(s) (${parts.join(", ") || "cached"}${cacheNote})${throttleNote}${truncationNote}`;
+      const failNote =
+        failedSet.size > 0 ? ` • ⚠ Unreachable: ${[...failedSet].join(", ")}` : "";
+      badge.textContent = `Found ${exploreFeatures.length} trail(s) (${parts.join(", ") || "cached"}${cacheNote})${throttleNote}${failNote}${truncationNote}`;
       if (throttledSet.size > 0) {
         toast(`Rate-limited / blocked by: ${[...throttledSet].join(", ")} (auto-paused briefly)`, "warn");
       }
@@ -7232,7 +7245,7 @@ function ensureExploreMap() {
       ? (restoredExploreView.isGlobe ? "globe" : "mercator")
       : (initZoom < 7 ? "globe" : "mercator");
   const initBasemap =
-    usedSavedView && ["topo", "satellite", "osm"].includes(restoredExploreView.basemap)
+    usedSavedView && ["topo", "satellite", "hybrid", "osm"].includes(restoredExploreView.basemap)
       ? restoredExploreView.basemap
       : "topo";
   exploreMap = new maplibregl.Map({
@@ -7793,7 +7806,7 @@ function ensureExploreMap() {
     updateExploreScanButton();
     attachExploreBoxZoom(exploreMap);
     attachMapContextMenu(exploreMap, "explore");
-    if (usedSavedView && !pendingExploreJump) {
+    if (!pendingExploreJump) {
       const info = exploreBboxInfo();
       if (info && info.ok) {
         setTimeout(() => runExploreScan(false), 120);
@@ -7818,7 +7831,7 @@ document.getElementById("explore-include-unnamed")?.addEventListener("change", (
     if (info && info.ok) {
       runExploreScan(false);
     } else {
-      loadExploreCachedView();
+      loadCachedInExploreView();
     }
   }
 });
@@ -16058,7 +16071,16 @@ function applyRestoredUiState(saved) {
       const hideEl = document.getElementById("explore-hide-saved");
       if (hideEl && typeof saved.explore.hideSaved === "boolean") hideEl.checked = saved.explore.hideSaved;
       const unnamedEl = document.getElementById("explore-include-unnamed");
+      const prevUnnamed = Boolean(unnamedEl?.checked);
       if (unnamedEl && typeof saved.explore.includeUnnamed === "boolean") unnamedEl.checked = saved.explore.includeUnnamed;
+      if (exploreMap && exploreMapLoaded && Boolean(unnamedEl?.checked) !== prevUnnamed) {
+        renderExploreLayer();
+        if (_exploreIncludeUnnamed()) {
+          const info = exploreBboxInfo();
+          if (info && info.ok) runExploreScan(false);
+          else loadCachedInExploreView();
+        }
+      }
       const listFilterEl = document.getElementById("explore-list-filter");
       if (listFilterEl && typeof saved.explore.listFilter === "string") listFilterEl.value = saved.explore.listFilter;
       if (saved.explore.filterPos && Number.isFinite(Number(saved.explore.filterPos.left)) && Number.isFinite(Number(saved.explore.filterPos.top))) {

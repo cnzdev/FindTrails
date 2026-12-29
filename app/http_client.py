@@ -66,6 +66,8 @@ async def fetch_overpass_trail_elements(
     sidewalks/crosswalks and private access).
     """
     bb = f"{south:.5f},{west:.5f},{north:.5f},{east:.5f}"
+    ql_timeout = 22 if include_unnamed else 14
+    http_timeout = 25.0 if include_unnamed else 16.0
     unnamed_clause = (
         f'  way["highway"~"^(path|track|bridleway)$"]["footway"!~"^(sidewalk|crossing|traffic_island|link)$"]'
         f'["surface"!~"^(asphalt|paved|concrete|concrete:plates|concrete:lanes|paving_stones|cobblestone|sett|metal|wood)$"]'
@@ -74,7 +76,7 @@ async def fetch_overpass_trail_elements(
         else ""
     )
     q = (
-        f"[out:json][timeout:14];\n"
+        f"[out:json][timeout:{ql_timeout}];\n"
         f"(\n"
         f'  way["highway"~"^(path|footway|track|bridleway|cycleway|steps)$"]["name"]({bb});\n'
         f'  way["highway"~"^(path|footway|track|bridleway|cycleway|steps)$"]["ref"]({bb});\n'
@@ -85,7 +87,7 @@ async def fetch_overpass_trail_elements(
         f">;\n"
         f"out skel qt;"
     )
-    return await _post_overpass(q)
+    return await _post_overpass(q, timeout=http_timeout)
 
 
 async def fetch_overpass_poi_elements(

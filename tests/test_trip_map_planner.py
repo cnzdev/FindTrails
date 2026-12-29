@@ -353,6 +353,109 @@ def test_ref_only_and_optional_unnamed_dirt_trails() -> None:
     assert 'class="hybrid-contours-chk"' in html
     assert "_ensureHybridContoursLayers" in js
     assert (ROOT / "app" / "static" / "vendor" / "maplibre" / "maplibre-contour.min.js").is_file()
+    # Unnamed trails inclusion & macOS bundling regressions
+    assert "loadExploreCachedView(" not in js
+    assert 'typeof _exploreIncludeUnnamed === "function" && _exploreIncludeUnnamed() ? 1 : 0' in js
+    assert '["topo", "satellite", "hybrid", "osm"].includes(restoredExploreView.basemap)' in js
+    mac_spec = (ROOT / "packaging" / "findtrails_macos.spec").read_text(encoding="utf-8")
+    assert 'collect_data_files("certifi")' in mac_spec
+    assert '"certifi"' in mac_spec
+
+
+def test_macos_ssl_and_osm_unnamed_failure_does_not_poison_tile_cache(monkeypatch, tmp_path) -> None:
+    import asyncio
+    import ssl
+    import app.config as cfg
+    import app.database as db
+    import app.explore as exp
+
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "test.db")
+    db.init_db()
+
+    # 1) When OpenSSL default cafile is missing (as on frozen macOS PyInstaller builds),
+    # configure_ssl_certificates() populates SSL_CERT_FILE from bundled certifi.
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.setattr(
+        ssl,
+        "get_default_verify_paths",
+        lambda: ssl.DefaultVerifyPaths(None, None, "SSL_CERT_FILE", "/nonexistent/cert.pem", "SSL_CERT_DIR", "/nonexistent/certs"),
+    )
+    resolved_ca = cfg.configure_ssl_certificates()
+    assert resolved_ca and pathlib.Path(resolved_ca).is_file()
+
+    # 2) If both Overpass and fallback OSM map.json fail (e.g. timeout or TLS failure),
+    # stream_explore_bbox must NOT mark `{tile_key}:unnamed` as scanned in SQLite.
+    async def _fail_overpass(*_a, **_kw):
+        raise RuntimeError("Overpass timeout")
+
+    async def _fail_osm_map(*_a, **_kw):
+        raise RuntimeError("OSM map.json 509")
+
+    async def _fake_arcgis(*_a, **_kw):
+        return []
+
+    async def _fake_waymarked(*_a, **_kw):
+        return []
+
+    monkeypatch.setattr(exp, "fetch_overpass_trail_elements", _fail_overpass)
+    monkeypatch.setattr(exp, "fetch_osm_bbox_elements", _fail_osm_map)
+    monkeypatch.setattr(exp, "_scan_arcgis_bbox", _fake_arcgis)
+    monkeypatch.setattr(exp, "_scan_waymarked_bbox", _fake_waymarked)
+
+    tile_key = "g8:-1398:435"
+
+    async def _collect():
+        evts = []
+        async for evt in exp.stream_explore_bbox(
+            34.80, 34.88, -111.84, -111.76, refresh=True, tile_key=tile_key, zoom=12.0, include_unnamed=True
+        ):
+            evts.append(evt)
+        return evts
+
+    events = asyncio.run(_collect())
+    done_evt = next(e for e in events if e["event"] == "done")
+    assert any("OpenStreetMap" in f for f in done_evt.get("failed_sources", []))
+    assert f"{tile_key}:unnamed" not in db.get_fresh_scanned_tiles([f"{tile_key}:unnamed"], ttl_days=30)
+
+    # 3) Legacy pre-v1.0.63 DB migration purges poisoned empty `:unnamed` scanned_tiles
+    # while keeping `:unnamed` tiles that actually have `osm_unnamed` rows.
+    legacy_db = tmp_path / "legacy.db"
+    monkeypatch.setattr(db, "DB_PATH", legacy_db)
+    import sqlite3
+
+    with sqlite3.connect(legacy_db) as raw_conn:
+        raw_conn.execute(
+            "CREATE TABLE scanned_tiles (tile_key TEXT PRIMARY KEY, south REAL NOT NULL, "
+            "north REAL NOT NULL, west REAL NOT NULL, east REAL NOT NULL, "
+            "trail_count INTEGER NOT NULL DEFAULT 0, scanned_at TEXT NOT NULL)"
+        )
+        raw_conn.execute(
+            "CREATE TABLE discovered_cache (cache_key TEXT PRIMARY KEY, source TEXT NOT NULL, "
+            "source_id TEXT NOT NULL, source_label TEXT NOT NULL, name TEXT NOT NULL, "
+            "country TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT '', region TEXT NOT NULL DEFAULT '', "
+            "distance_km REAL NOT NULL DEFAULT 0, route_type TEXT NOT NULL DEFAULT 'Trail', "
+            "difficulty TEXT NOT NULL DEFAULT '', surface TEXT NOT NULL DEFAULT '', "
+            "activities TEXT NOT NULL DEFAULT '[]', description TEXT NOT NULL DEFAULT '', "
+            "url TEXT NOT NULL DEFAULT '', min_lat REAL NOT NULL, max_lat REAL NOT NULL, "
+            "min_lon REAL NOT NULL, max_lon REAL NOT NULL, start_lat REAL NOT NULL, "
+            "start_lon REAL NOT NULL, geojson TEXT NOT NULL, cached_at TEXT NOT NULL)"
+        )
+        raw_conn.execute(
+            "INSERT INTO scanned_tiles VALUES ('g8:1:1:unnamed', 34.0, 34.08, -112.0, -111.92, 5, '2026-12-29T00:00:00+00:00')"
+        )
+        raw_conn.execute(
+            "INSERT INTO scanned_tiles VALUES ('g8:2:2:unnamed', 35.0, 35.08, -112.0, -111.92, 5, '2026-12-29T00:00:00+00:00')"
+        )
+        raw_conn.execute(
+            "INSERT INTO discovered_cache (cache_key, source, source_id, source_label, name, "
+            "min_lat, max_lat, min_lon, max_lon, start_lat, start_lon, geojson, cached_at) "
+            "VALUES ('osm_unnamed::999', 'osm_unnamed', '999', 'OpenStreetMap (Unnamed)', 'Unnamed Trail (0.50 mi)', "
+            "35.01, 35.03, -111.98, -111.95, 35.01, -111.98, '{\"type\":\"LineString\",\"coordinates\":[[-111.98,35.01],[-111.95,35.03]]}', '2026-12-29T00:00:00+00:00')"
+        )
+    db.init_db()
+    fresh_after = db.get_fresh_scanned_tiles(["g8:1:1:unnamed", "g8:2:2:unnamed"], ttl_days=30)
+    assert "g8:1:1:unnamed" not in fresh_after
+    assert "g8:2:2:unnamed" in fresh_after
 
 
 

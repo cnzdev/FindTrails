@@ -6,6 +6,7 @@ reverse_geocoder>=1.5.1
 pycountry>=24.6.1
 watchdog>=5.0.0
 httpx>=0.27.0
+certifi>=2024.8.30
 pydantic>=2.9.0
 fitdecode>=0.10.0
 segno>=1.6.0
