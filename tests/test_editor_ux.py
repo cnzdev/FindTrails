@@ -31,7 +31,7 @@ def _node_probe(body: str) -> dict:
     start = JS.index("function haversineKmJs")
     end = JS.index("function getTrimmedEditorSegments")
     probe = JS[start:end] + body
-    proc = subprocess.run(["node", "-e", probe], capture_output=True, text=True, timeout=30)
+    proc = subprocess.run(["node"], input=probe, capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout)
 
