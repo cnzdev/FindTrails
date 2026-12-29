@@ -1756,7 +1756,14 @@ function showTrailPopup(featureProps, lngLat) {
       <a class="btn btn-sm" href="${drivingDirectionsUrl(dirLat, dirLon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
       ${globeButtonHtml(props.name, props.state, props.activities)}
       <button class="btn btn-sm" data-action="reveal" data-id="${Number(props.id)}">Folder</button>
-      <button class="btn btn-sm btn-danger btn-icon-trash" data-action="delete-trail" data-id="${Number(props.id)}" aria-label="Delete trail" title="Delete trail from library">${TRASH_ICON_SVG}</button>
+      ${(() => {
+        const pTrips = (typeof tripsState !== "undefined" && tripsState.memberships?.[String(props.id)]) || [];
+        const locked = pTrips.length > 0;
+        const pTitle = locked
+          ? `Used in trip: ${pTrips.join(", ")} — delete that trip in My Trips first to delete this trail`
+          : "Delete trail from library";
+        return `<button class="btn btn-sm ${locked ? "btn-ghost btn-icon-trash-locked" : "btn-danger"} btn-icon-trash" data-action="delete-trail" data-id="${Number(props.id)}" ${locked ? "disabled" : ""} aria-label="${escapeHtml(pTitle)}" title="${escapeHtml(pTitle)}">${TRASH_ICON_SVG}</button>`;
+      })()}
     </div>
   `;
   new maplibregl.Popup({ maxWidth: "360px" }).setLngLat(lngLat).setHTML(html).addTo(state.map);
@@ -2826,7 +2833,7 @@ function _renderLibraryTrailItemHtml(t, sortMode) {
       <button class="btn btn-sm ${isDevice ? "btn-purple" : ""}" type="button" title="Edit GPX copy (2D/3D Topo & Satellite)" data-action="open-editor" data-id="${Number(t.id)}">Edit</button>
       <a class="btn btn-sm btn-ghost" href="${drivingDirectionsUrl(t.start_lat, t.start_lon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;" data-action="stop">${STEERING_WHEEL_SVG}</a>
       ${globeButtonHtml(t.name, t.state, t.activities)}
-      <button class="btn btn-sm btn-ghost btn-danger-ghost btn-icon-trash" type="button" title="Delete trail from library" aria-label="Delete ${escapeHtml(t.name)}" data-action="open-delete" data-id="${Number(t.id)}">${TRASH_ICON_SVG}</button>
+      <button class="btn btn-sm btn-ghost ${tripNames.length ? "btn-icon-trash-locked" : "btn-danger-ghost"} btn-icon-trash" type="button" ${tripNames.length ? "disabled" : ""} title="${escapeHtml(tripNames.length ? `Used in trip: ${tripNames.join(", ")} — delete that trip in My Trips first to delete this trail` : "Delete trail from library")}" aria-label="${escapeHtml(tripNames.length ? `Cannot delete ${t.name} while used in trip ${tripNames.join(", ")}` : `Delete ${t.name}`)}" data-action="open-delete" data-id="${Number(t.id)}">${TRASH_ICON_SVG}</button>
     </div>
   </div>
 `;
@@ -3445,6 +3452,22 @@ const _trailProfileCache = new Map(); // id -> {prof, ts}
 const _trailProfileInFlight = new Map(); // id -> Promise
 const _PROFILE_CACHE_TTL_MS = 5 * 60 * 1000;
 
+function invalidateTrailProfileCache(trailId = null) {
+  if (trailId == null) {
+    _trailProfileCache.clear();
+    _trailProfileInFlight.clear();
+    return;
+  }
+  const n = Number(trailId);
+  _trailProfileCache.delete(n);
+  _trailProfileCache.delete(String(trailId));
+  _trailProfileInFlight.delete(n);
+  _trailProfileInFlight.delete(String(trailId));
+  if (Number(state.selectedTrailId) === n) {
+    activeMainProfile = null;
+  }
+}
+
 function _peekTrailProfile(id) {
   const hit = _trailProfileCache.get(id);
   if (!hit) return null;
@@ -3558,6 +3581,7 @@ async function openMainElevationDrawer(trail) {
       bgTaskStart("auto-elev", `Fetching elevation for "${trail.name}"...`);
       try {
         const res = await api(`/api/trails/${trail.id}/enrich-elevation`, { method: "POST" });
+        invalidateTrailProfileCache(trail.id);
         if (res.elevation_gain_m != null) trail.elevation_gain_m = res.elevation_gain_m;
         if (res.elevation_loss_m != null) trail.elevation_loss_m = res.elevation_loss_m;
         if (res.route_type) trail.route_type = res.route_type;
@@ -5662,11 +5686,12 @@ function _exploreTrailRowHtml(f, tripNames = [], { allowDelete = false } = {}) {
     )).join("")}</div>`
     : "";
   const libIdAttr = libTrail?.id != null ? Number(libTrail.id) : 0;
-  const deleteTitle = tripNames.length
-    ? `Delete "${p.name || "trail"}" from My Trails (also removes from trip: ${tripNames.join(", ")})`
+  const lockedByTrip = !isSavedPlan && tripNames.length > 0;
+  const deleteTitle = lockedByTrip
+    ? `Used in trip: ${tripNames.join(", ")} — delete that trip in My Trips first to delete this trail`
     : `Delete "${p.name || "trail"}" from My Trails`;
   const deleteBtnHtml = allowDelete
-    ? `<button class="btn btn-sm btn-ghost btn-danger-ghost explore-row-del-btn btn-icon-trash" type="button" title="${escapeHtml(deleteTitle)}" aria-label="Delete ${escapeHtml(p.name || "trail")}" data-action="delete-explore-trail" data-id="${libIdAttr}" data-key="${safeKey}">${TRASH_ICON_SVG}</button>`
+    ? `<button class="btn btn-sm btn-ghost ${lockedByTrip ? "btn-icon-trash-locked" : "btn-danger-ghost"} explore-row-del-btn btn-icon-trash" type="button" ${lockedByTrip ? "disabled" : ""} title="${escapeHtml(deleteTitle)}" aria-label="${escapeHtml(lockedByTrip ? `Cannot delete ${p.name || "trail"} while used in trip ${tripNames.join(", ")}` : `Delete ${p.name || "trail"}`)}" data-action="delete-explore-trail" data-id="${libIdAttr}" data-key="${safeKey}">${TRASH_ICON_SVG}</button>`
     : "";
   return `
     <div class="explore-trail-row ${isFoc ? "focused" : ""}" data-explore-key="${safeKey}" style="border-left-color:${col};" data-action="focus-explore" data-key="${safeKey}" tabindex="0" role="button" aria-label="${escapeHtml(p.name)} — focus on map" aria-pressed="${isFoc}">
@@ -11926,6 +11951,8 @@ async function _saveEditorTrail(mode) {
         mode,
       }),
     });
+    if (res.trail?.id) invalidateTrailProfileCache(res.trail.id);
+    if (editorOriginal?.trail_id) invalidateTrailProfileCache(editorOriginal.trail_id);
     const eleMissing = Number(res.elevation_missing || 0);
     if (eleMissing > 0 || res.warning) {
       const detail = res.warning ||
@@ -13269,6 +13296,7 @@ window.autofixGpxHealth = async (trailId) => {
   _setAttentionBanner(`⏳ Running Auto-Fix on "${name}"...`, "warn");
   try {
     const res = await api(`/api/health/gpx/${trailId}/autofix`, { method: "POST" });
+    invalidateTrailProfileCache(trailId);
     const summary = (res.changes || []).join(", ") || "re-checked";
     const ok = res.status === "ok";
     const msg = ok
@@ -13375,14 +13403,16 @@ let pendingDeleteTrailId = null;
 
 window.openDeleteTrailModal = (id, fallbackName) => {
   const t = (state.trails || []).find((x) => x.id === id);
+  const tripNames = (typeof tripsState !== "undefined" && tripsState.memberships?.[String(id)]) || [];
+  if (tripNames.length) {
+    toast(`Cannot delete "${(t && t.name) || fallbackName || "this trail"}" while it is used in trip: ${tripNames.join(", ")}. Delete that trip in My Trips first.`, "warn");
+    return;
+  }
   pendingDeleteTrailId = id;
   document.getElementById("delete-trail-name").textContent =
     (t && t.name) || fallbackName || "this trail";
   const baseSub = (t && [t.state, t.country].filter(Boolean).join(", ")) || "Saved trail";
-  const tripNames = (typeof tripsState !== "undefined" && tripsState.memberships?.[String(id)]) || [];
-  document.getElementById("delete-trail-subtitle").textContent = tripNames.length
-    ? `${baseSub} • Also removes from trip: ${tripNames.join(", ")}`
-    : baseSub;
+  document.getElementById("delete-trail-subtitle").textContent = baseSub;
   document.getElementById("delete-trail-from-disk").checked = true;
   document.getElementById("delete-trail-modal").classList.remove("hidden");
 };
@@ -19554,8 +19584,11 @@ async function saveTripCombinedGpx({ openInEditor = false, mode = "update" } = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ new_name: newName, mode }),
     });
-    if (res.trail?.id && tripsState.current) {
-      tripsState.current.combined_saved_trail = { id: res.trail.id, name: res.trail.name };
+    if (res.trail?.id) {
+      invalidateTrailProfileCache(res.trail.id);
+      if (tripsState.current) {
+        tripsState.current.combined_saved_trail = { id: res.trail.id, name: res.trail.name };
+      }
     }
     await refreshLibrary();
     toast(

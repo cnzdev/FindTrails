@@ -332,6 +332,14 @@ def test_ref_only_and_optional_unnamed_dirt_trails() -> None:
     assert 'id="explore-include-unnamed"' in html
     assert 'id="trip-area-include-unnamed"' in html
     assert "function _exploreIncludeUnnamed(" in js
+    # Re-saving / editing / autofixing a trail must invalidate the 5-min frontend profile cache
+    assert "function invalidateTrailProfileCache(" in js
+    assert "invalidateTrailProfileCache(res.trail.id);" in js
+    assert "invalidateTrailProfileCache(trailId);" in js
+    # Trails referenced by an active Trip have their delete trashcan disabled/greyed out
+    css = (ROOT / "app" / "static" / "styles.css").read_text(encoding="utf-8")
+    assert ".btn-icon-trash-locked" in css
+    assert "btn-icon-trash-locked" in js
 
 
 

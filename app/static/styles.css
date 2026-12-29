@@ -2767,6 +2767,18 @@ input:focus, select:focus {
 .btn-sm.btn-icon-trash {
   padding: 3px 7px;
 }
+.btn.btn-icon-trash-locked,
+.btn.btn-icon-trash-locked:disabled {
+  color: #64748b;
+  opacity: 0.36;
+  cursor: not-allowed;
+  pointer-events: auto;
+}
+.btn.btn-icon-trash-locked:hover {
+  color: #64748b;
+  background: transparent;
+  border-color: transparent;
+}
 
 .update-pill {
   background: rgba(34, 197, 94, 0.18);
