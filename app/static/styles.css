@@ -3795,6 +3795,27 @@ body.drone-elev-open .drone-hud {
   font-variant-numeric: tabular-nums;
   color: #7dd3fc;
 }
+.hybrid-blend-slider-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+.hybrid-contours-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 7px;
+  margin-left: 2px;
+  border-left: 1px solid rgba(255, 255, 255, 0.18);
+  cursor: pointer;
+  color: #e2e8f0;
+}
+.hybrid-contours-toggle input[type="checkbox"] {
+  accent-color: #fde68a;
+  margin: 0;
+  cursor: pointer;
+}
 .drone-hud-top {
   display: flex;
   align-items: center;

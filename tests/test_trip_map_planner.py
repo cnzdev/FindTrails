@@ -349,6 +349,10 @@ def test_ref_only_and_optional_unnamed_dirt_trails() -> None:
     assert '"layer-hybrid-topo"' in js
     assert '"e-hybrid-topo"' in js
     assert '"trip-hybrid-topo"' in js
+    assert "maplibre-contour.min.js" in html
+    assert 'class="hybrid-contours-chk"' in html
+    assert "_ensureHybridContoursLayers" in js
+    assert (ROOT / "app" / "static" / "vendor" / "maplibre" / "maplibre-contour.min.js").is_file()
 
 
 

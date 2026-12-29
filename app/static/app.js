@@ -878,13 +878,123 @@ async function syncWeatherOverlay(targetMap, loaded, enabled, cardId, beforeLaye
 }
 
 const HYBRID_BLEND_KEY = "findtrails.hybridTopoPct";
+const HYBRID_CONTOURS_KEY = "findtrails.hybridContours";
 let _hybridTopoOpacity = (() => {
   try {
-    const raw = Number(localStorage.getItem(HYBRID_BLEND_KEY));
-    if (Number.isFinite(raw) && raw >= 15 && raw <= 85) return raw / 100;
+    const str = localStorage.getItem(HYBRID_BLEND_KEY);
+    if (str !== null) {
+      const raw = Number(str);
+      if (Number.isFinite(raw) && raw >= 0 && raw <= 85) return raw / 100;
+    }
   } catch {}
   return 0.44;
 })();
+let _hybridContoursOn = (() => {
+  try {
+    return localStorage.getItem(HYBRID_CONTOURS_KEY) === "1";
+  } catch {}
+  return false;
+})();
+let _contourDemSource = null;
+
+function _getContourDemSource() {
+  if (_contourDemSource) return _contourDemSource;
+  if (typeof window === "undefined" || !window.mlcontour || !window.maplibregl) return null;
+  try {
+    const ds = new window.mlcontour.DemSource({
+      url: `${window.location.origin}/api/tiles/terrarium/{z}/{x}/{y}.png`,
+      encoding: "terrarium",
+      maxzoom: 13,
+      worker: true,
+      cacheSize: 100,
+      timeoutMs: 12000,
+    });
+    ds.setupMaplibre(window.maplibregl);
+    _contourDemSource = ds;
+    return ds;
+  } catch {
+    return null;
+  }
+}
+
+function _ensureHybridContoursLayers(targetMap, prefix) {
+  if (!targetMap) return false;
+  const srcId = `${prefix}hybrid-contours-src`;
+  const lineId = `${prefix}hybrid-contours-line`;
+  const labelId = `${prefix}hybrid-contours-label`;
+  if (targetMap.getLayer(lineId)) return true;
+  const ds = _getContourDemSource();
+  if (!ds) return false;
+  try {
+    const useMetric = typeof state !== "undefined" && state.settings?.units === "metric";
+    const contourUrl = ds.contourProtocolUrl({
+      multiplier: useMetric ? 1 : 3.28084,
+      overzoom: 1,
+      thresholds: useMetric
+        ? { 11: [50, 250], 12: [25, 100], 13: [20, 100], 14: [10, 50], 15: [5, 25] }
+        : { 11: [100, 500], 12: [50, 250], 13: [40, 200], 14: [20, 100], 15: [10, 50] },
+      contourLayer: "contours",
+      elevationKey: "ele",
+      levelKey: "level",
+      extent: 4096,
+      buffer: 1,
+    });
+    if (!targetMap.getSource(srcId)) {
+      targetMap.addSource(srcId, {
+        type: "vector",
+        tiles: [contourUrl],
+        maxzoom: 15,
+      });
+    }
+    const layers = targetMap.getStyle()?.layers || [];
+    const hybridIdx = layers.findIndex((l) => l.id === `${prefix}hybrid-topo`);
+    const beforeId = hybridIdx >= 0 && hybridIdx + 1 < layers.length ? layers[hybridIdx + 1].id : undefined;
+
+    targetMap.addLayer(
+      {
+        id: lineId,
+        type: "line",
+        source: srcId,
+        "source-layer": "contours",
+        minzoom: 11,
+        layout: { "line-join": "round", "line-cap": "round", visibility: "visible" },
+        paint: {
+          "line-color": ["case", ["==", ["get", "level"], 1], "#fde68a", "#f8fafc"],
+          "line-width": ["case", ["==", ["get", "level"], 1], 1.35, 0.7],
+          "line-opacity": ["case", ["==", ["get", "level"], 1], 0.82, 0.44],
+        },
+      },
+      beforeId
+    );
+    targetMap.addLayer(
+      {
+        id: labelId,
+        type: "symbol",
+        source: srcId,
+        "source-layer": "contours",
+        minzoom: 12,
+        filter: [">", ["get", "level"], 0],
+        layout: {
+          "symbol-placement": "line",
+          "text-size": 10.5,
+          "text-font": ["Noto Sans Regular"],
+          "text-field": ["concat", ["number-format", ["get", "ele"], {}], useMetric ? " m" : " ft"],
+          "text-padding": 10,
+          visibility: "visible",
+        },
+        paint: {
+          "text-color": "#fef3c7",
+          "text-halo-color": "#0b1116",
+          "text-halo-width": 1.6,
+        },
+      },
+      beforeId
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function _applyBasemapVisibility(targetMap, prefix, chosen) {
   if (!targetMap) return;
@@ -906,12 +1016,19 @@ function _applyBasemapVisibility(targetMap, prefix, chosen) {
       }
     } catch {}
   }
+  const showContours = isHybrid && _hybridContoursOn;
+  if (showContours) {
+    _ensureHybridContoursLayers(targetMap, prefix);
+  }
+  setVis(`${prefix}hybrid-contours-line`, showContours);
+  setVis(`${prefix}hybrid-contours-label`, showContours);
 }
 
 function _syncHybridBlendControls() {
   const pct = Math.round(_hybridTopoOpacity * 100);
   document.querySelectorAll(".hybrid-blend-slider").forEach((s) => { s.value = String(pct); });
   document.querySelectorAll(".hybrid-blend-val").forEach((v) => { v.textContent = `${pct}%`; });
+  document.querySelectorAll(".hybrid-contours-chk").forEach((c) => { c.checked = _hybridContoursOn; });
   const mapLayer = state.currentBasemap || "topo";
   const expLayer = document.querySelector("#explore-basemap-switcher .map-btn.active")?.dataset?.layer || "topo";
   const tripLayer = (typeof tripsState !== "undefined" && tripsState.basemap) || "topo";
@@ -921,7 +1038,8 @@ function _syncHybridBlendControls() {
 }
 
 function _setHybridTopoOpacityPct(pctVal) {
-  const pct = Math.max(15, Math.min(85, Math.round(Number(pctVal) || 44)));
+  const num = Number(pctVal);
+  const pct = Math.max(0, Math.min(85, Number.isFinite(num) ? Math.round(num) : 44));
   _hybridTopoOpacity = pct / 100;
   try { localStorage.setItem(HYBRID_BLEND_KEY, String(pct)); } catch {}
   document.querySelectorAll(".hybrid-blend-slider").forEach((s) => { s.value = String(pct); });
@@ -940,8 +1058,27 @@ function _setHybridTopoOpacityPct(pctVal) {
   }
 }
 
+function _setHybridContoursEnabled(enabled) {
+  _hybridContoursOn = Boolean(enabled);
+  try { localStorage.setItem(HYBRID_CONTOURS_KEY, _hybridContoursOn ? "1" : "0"); } catch {}
+  document.querySelectorAll(".hybrid-contours-chk").forEach((c) => { c.checked = _hybridContoursOn; });
+  const mapLayer = state.currentBasemap || "topo";
+  const expLayer = document.querySelector("#explore-basemap-switcher .map-btn.active")?.dataset?.layer || "topo";
+  const tripLayer = (typeof tripsState !== "undefined" && tripsState.basemap) || "topo";
+  if (state.map && state.mapLoaded) _applyBasemapVisibility(state.map, "layer-", mapLayer);
+  if (typeof exploreMap !== "undefined" && exploreMap && typeof exploreMapLoaded !== "undefined" && exploreMapLoaded) {
+    _applyBasemapVisibility(exploreMap, "e-", expLayer);
+  }
+  if (typeof tripsState !== "undefined" && tripsState.map && tripsState.mapLoaded) {
+    _applyBasemapVisibility(tripsState.map, "trip-", tripLayer);
+  }
+}
+
 document.querySelectorAll(".hybrid-blend-slider").forEach((slider) => {
   slider.addEventListener("input", (e) => _setHybridTopoOpacityPct(e.target.value));
+});
+document.querySelectorAll(".hybrid-contours-chk").forEach((chk) => {
+  chk.addEventListener("change", (e) => _setHybridContoursEnabled(e.target.checked));
 });
 
 function updateSatelliteDateBadge(targetMap, badgeId, activeLayerOrBool) {
@@ -16558,20 +16695,21 @@ function renderTripDetail(fitMap = true) {
         const legLabel = isLastTrail ? "🔄 Return" : (legLabelByIndex.get(orderIdx) || `#${orderIdx + 1}a`);
         const rowColor = _isConnectorTrail(m) ? TRIP_CONNECTOR_COLOR : color;
         let betweenHtml = "";
+        const nextTrail = !isLastTrail ? trip.trails[orderIdx + 1] : null;
+        const nextSeqLabel = nextTrail ? (trailLabelById.get(nextTrail.id) || `#${orderIdx + 2}`) : "";
         if (legConn) {
           if (_isDirectJunctionConnector(legConn)) {
             const directM = Math.round(Number(legConn.distance_km || 0) * 1000);
             betweenHtml = isLastTrail
               ? _tripReturnDirectHtml(trip, orderIdx, directM)
-              : _tripDirectJunctionHtml(trip, orderIdx, directM);
+              : _tripDirectJunctionHtml(trip, orderIdx, directM, seqLabel, nextSeqLabel);
           } else {
             betweenHtml = _tripConnectorLegHtml(trip, legConn, orderIdx, legLabel, { isReturn: isLastTrail });
           }
         } else if (!isLastTrail) {
-          const nextTrail = trip.trails[orderIdx + 1];
           const gapM = _tripLegGapMeters(m, nextTrail);
           if (gapM != null && gapM <= TRIP_DIRECT_JUNCTION_M) {
-            betweenHtml = _tripDirectJunctionHtml(trip, orderIdx, gapM);
+            betweenHtml = _tripDirectJunctionHtml(trip, orderIdx, gapM, seqLabel, nextSeqLabel);
           } else if (gapM != null) {
             betweenHtml = _tripPlaceholderLegHtml(trip, orderIdx, legLabel, gapM);
           }
@@ -16636,11 +16774,13 @@ function _tripLegGapMeters(trailA, trailB) {
   return haversineKmJs(lat1, lon1, lat2, lon2) * 1000;
 }
 
-function _tripDirectJunctionHtml(trip, legIdx, gapM) {
+function _tripDirectJunctionHtml(trip, legIdx, gapM, fromLabel = "", toLabel = "") {
   const fromName = trip.trails?.[legIdx]?.name || `Trail #${legIdx + 1}`;
   const toName = trip.trails?.[legIdx + 1]?.name || `Trail #${legIdx + 2}`;
+  const fLbl = fromLabel || `#${legIdx + 1}`;
+  const tLbl = toLabel || `#${legIdx + 2}`;
   const mRounded = Math.round(Number(gapM || 0));
-  return `<div class="trip-connector-direct" title="${escapeHtml(fromName)} ends ${mRounded} m from ${escapeHtml(toName)} start — already connected">✓ #${legIdx + 1} → #${legIdx + 2} Connected directly (${mRounded} m)</div>`;
+  return `<div class="trip-connector-direct" title="${escapeHtml(fromName)} ends ${mRounded} m from ${escapeHtml(toName)} start — already connected">✓ ${escapeHtml(fLbl)} → ${escapeHtml(tLbl)} Connected directly (${mRounded} m)</div>`;
 }
 
 function _tripReturnDirectHtml(trip, lastIdx, gapM) {
@@ -22406,6 +22546,8 @@ function _switchMapForDrone(mode, targetMap) {
       targetMap.setLayoutProperty("layer-topo", "visibility", "visible");
       targetMap.setLayoutProperty("layer-satellite", "visibility", "visible");
       if (targetMap.getLayer("layer-hybrid-topo")) targetMap.setLayoutProperty("layer-hybrid-topo", "visibility", "none");
+      if (targetMap.getLayer("layer-hybrid-contours-line")) targetMap.setLayoutProperty("layer-hybrid-contours-line", "visibility", "none");
+      if (targetMap.getLayer("layer-hybrid-contours-label")) targetMap.setLayoutProperty("layer-hybrid-contours-label", "visibility", "none");
       targetMap.setLayoutProperty("layer-osm", "visibility", "none");
     } catch {}
     _syncHybridBlendControls();
@@ -22434,6 +22576,8 @@ function _switchMapForDrone(mode, targetMap) {
       targetMap.setLayoutProperty("e-topo", "visibility", "visible");
       targetMap.setLayoutProperty("e-satellite", "visibility", "visible");
       if (targetMap.getLayer("e-hybrid-topo")) targetMap.setLayoutProperty("e-hybrid-topo", "visibility", "none");
+      if (targetMap.getLayer("e-hybrid-contours-line")) targetMap.setLayoutProperty("e-hybrid-contours-line", "visibility", "none");
+      if (targetMap.getLayer("e-hybrid-contours-label")) targetMap.setLayoutProperty("e-hybrid-contours-label", "visibility", "none");
       targetMap.setLayoutProperty("e-osm", "visibility", "none");
     } catch {}
     _syncHybridBlendControls();
@@ -22454,6 +22598,8 @@ function _switchMapForDrone(mode, targetMap) {
       targetMap.setLayoutProperty("trip-topo", "visibility", "visible");
       targetMap.setLayoutProperty("trip-satellite", "visibility", "visible");
       if (targetMap.getLayer("trip-hybrid-topo")) targetMap.setLayoutProperty("trip-hybrid-topo", "visibility", "none");
+      if (targetMap.getLayer("trip-hybrid-contours-line")) targetMap.setLayoutProperty("trip-hybrid-contours-line", "visibility", "none");
+      if (targetMap.getLayer("trip-hybrid-contours-label")) targetMap.setLayoutProperty("trip-hybrid-contours-label", "visibility", "none");
       targetMap.setLayoutProperty("trip-osm", "visibility", "none");
     } catch {}
     _syncHybridBlendControls();
