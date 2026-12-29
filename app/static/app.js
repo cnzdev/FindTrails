@@ -1762,9 +1762,9 @@ function showTrailPopup(featureProps, lngLat) {
 }
 
 function refreshTerrainAfterBasemapSwitch(map, terrainSourceId, chosenSourceId, isTerrainActive) {
-  if (!map || !isTerrainActive()) return;
+  if (!map || !isTerrainActive() || map._droneFlightActive) return;
   const nudge = () => {
-    if (!map || !isTerrainActive()) return;
+    if (!map || !isTerrainActive() || map._droneFlightActive) return;
     try {
       const activeSrc = map._activeDemSourceId || terrainSourceId;
       // Force MapLibre's 3D terrain Render-To-Texture drape cache to re-bake with the newly visible raster tiles
@@ -15784,9 +15784,9 @@ function _ensureTripMap() {
         },
       },
       layers: [
-        { id: "trip-topo", type: "raster", source: "topo", layout: { visibility: tripsState.basemap === "topo" ? "visible" : "none" } },
-        { id: "trip-satellite", type: "raster", source: "satellite", layout: { visibility: tripsState.basemap === "satellite" ? "visible" : "none" } },
-        { id: "trip-osm", type: "raster", source: "osm", layout: { visibility: tripsState.basemap === "osm" ? "visible" : "none" } },
+        { id: "trip-topo", type: "raster", source: "topo", layout: { visibility: tripsState.basemap === "topo" ? "visible" : "none" }, paint: { "raster-fade-duration": 0 } },
+        { id: "trip-satellite", type: "raster", source: "satellite", layout: { visibility: tripsState.basemap === "satellite" ? "visible" : "none" }, paint: { "raster-fade-duration": 0 } },
+        { id: "trip-osm", type: "raster", source: "osm", layout: { visibility: tripsState.basemap === "osm" ? "visible" : "none" }, paint: { "raster-fade-duration": 0 } },
       ],
     },
     center: [-98.5, 39.5],
@@ -19826,7 +19826,7 @@ function _dronePoseAt(path, u) {
   const totalKm = totalM / 1000;
   // Scale zoom gracefully with trail size so both 1-mi hikes and 20-mi loops frame cleanly.
   const overviewZoom = Math.max(12.2, Math.min(14.6, 14.7 - Math.log2(Math.max(1, totalKm)) * 0.55));
-  const chaseZoom = Math.max(14.9, Math.min(15.85, 15.8 - Math.log2(Math.max(1, totalKm)) * 0.16));
+  const chaseZoom = Math.max(14.5, Math.min(15.35, 15.4 - Math.log2(Math.max(1, totalKm)) * 0.16));
   const startFocusD = Math.min(totalM * 0.10, 220);
   const endFocusD = Math.max(0, totalM - Math.min(totalM * 0.08, 180));
   const overviewSideBearing = _droneNormAngle(path.macroBearing + 28);
@@ -19961,6 +19961,7 @@ const _droneState = {
   safePitchDrop: 0,
   saved: null,
   pauseHandler: null,
+  satLoadHandler: null,
   prepTimer: null,
 };
 
@@ -20252,8 +20253,9 @@ function _applyDroneFrame(u, dtS) {
         ]);
         const samples = [gCam, gMid, gQtr].filter((v) => v != null && Number.isFinite(v));
         if (samples.length) {
-          const exag = m._terrainExaggeration ?? 1.25;
-          const maxGround = Math.max(...samples) * exag;
+          // Note: MapLibre 5.24.2 queryTerrainElevation() already returns exaggerated
+          // elevation (DEM * terrain.exaggeration); never multiply by exaggeration twice!
+          const maxGround = Math.max(...samples);
           const minRequired = maxGround + pose.minAglM;
           if (camAlt < minRequired) {
             const deficit = minRequired - camAlt;
@@ -20322,6 +20324,8 @@ function _switchMapForDrone(mode, targetMap) {
     wasGlobe: false,
   };
 
+  targetMap._droneFlightActive = true;
+
   if (mode === "map") {
     saved.basemap = state.currentBasemap || "topo";
     saved.wasTerrain = !!state.isTerrain3D;
@@ -20338,7 +20342,14 @@ function _switchMapForDrone(mode, targetMap) {
       b.classList.toggle("active", on);
       b.setAttribute("aria-pressed", String(on));
     });
-    syncMainBasemapLayers();
+    // Keep locally-cached topo visible UNDER opaque satellite during Drone Chase so
+    // any distant Esri tile still fetching never bakes as a transparent/black 3D RTT hole.
+    try {
+      targetMap.setLayoutProperty("layer-topo", "visibility", "visible");
+      targetMap.setLayoutProperty("layer-satellite", "visibility", "visible");
+      targetMap.setLayoutProperty("layer-osm", "visibility", "none");
+    } catch {}
+    updateSatelliteDateBadge(targetMap, "sat-date-badge", "satellite");
     state.isTerrain3D = true;
     const tBtn = document.getElementById("btn-terrain");
     if (tBtn) { tBtn.classList.add("active"); tBtn.setAttribute("aria-pressed", "true"); }
@@ -20360,9 +20371,9 @@ function _switchMapForDrone(mode, targetMap) {
       b.setAttribute("aria-pressed", String(on));
     });
     try {
-      targetMap.setLayoutProperty("explore-topo", "visibility", "none");
-      targetMap.setLayoutProperty("explore-satellite", "visibility", "visible");
-      targetMap.setLayoutProperty("explore-osm", "visibility", "none");
+      targetMap.setLayoutProperty("e-topo", "visibility", "visible");
+      targetMap.setLayoutProperty("e-satellite", "visibility", "visible");
+      targetMap.setLayoutProperty("e-osm", "visibility", "none");
     } catch {}
     exploreIsTerrain = true;
     const tBtn = document.getElementById("btn-explore-terrain");
@@ -20378,7 +20389,7 @@ function _switchMapForDrone(mode, targetMap) {
       b.setAttribute("aria-pressed", String(on));
     });
     try {
-      targetMap.setLayoutProperty("trip-topo", "visibility", "none");
+      targetMap.setLayoutProperty("trip-topo", "visibility", "visible");
       targetMap.setLayoutProperty("trip-satellite", "visibility", "visible");
       targetMap.setLayoutProperty("trip-osm", "visibility", "none");
     } catch {}
@@ -20430,9 +20441,9 @@ function _restoreMapAfterDrone(saved, targetMap, { restoreCamera = true } = {}) 
       b.setAttribute("aria-pressed", String(on));
     });
     try {
-      targetMap.setLayoutProperty("explore-topo", "visibility", basemap === "topo" ? "visible" : "none");
-      targetMap.setLayoutProperty("explore-satellite", "visibility", basemap === "satellite" ? "visible" : "none");
-      targetMap.setLayoutProperty("explore-osm", "visibility", basemap === "osm" ? "visible" : "none");
+      targetMap.setLayoutProperty("e-topo", "visibility", basemap === "topo" ? "visible" : "none");
+      targetMap.setLayoutProperty("e-satellite", "visibility", basemap === "satellite" ? "visible" : "none");
+      targetMap.setLayoutProperty("e-osm", "visibility", basemap === "osm" ? "visible" : "none");
     } catch {}
     if (wasGlobe && !wasTerrain) {
       exploreIsGlobe = true;
@@ -20492,6 +20503,9 @@ function stopDroneFlight({ restoreCamera = true } = {}) {
       m.off("touchstart", _droneState.pauseHandler);
       m.off("wheel", _droneState.pauseHandler);
     }
+    if (_droneState.satLoadHandler) {
+      m.off("sourcedata", _droneState.satLoadHandler);
+    }
     _removeDroneMarkerLayers(m);
   }
   _droneState.active = false;
@@ -20503,6 +20517,7 @@ function stopDroneFlight({ restoreCamera = true } = {}) {
   _droneState.saved = null;
   _droneState.sourceKey = null;
   _droneState.pauseHandler = null;
+  _droneState.satLoadHandler = null;
   _droneState.smoothedCenter = null;
   _droneState.smoothedBearing = null;
   _droneState.safeZoomBack = 0;
@@ -20571,12 +20586,36 @@ async function startDroneFlight({ mode, map, name, rawCoords, sourceKey = null }
   map.on("touchstart", _droneState.pauseHandler);
   map.on("wheel", _droneState.pauseHandler);
 
+  // Self-heal MapLibre v5 RTT tiles: whenever satellite raster tiles finish loading,
+  // re-bake any terrain tile whose RTT texture was baked before its satellite tile arrived.
+  let lastRttHealMs = 0;
+  _droneState.satLoadHandler = (ev) => {
+    if (!_droneState.active || _droneState.map !== map) return;
+    if (ev?.sourceId !== "satellite") return;
+    const now = performance.now();
+    if (now - lastRttHealMs < 180) return;
+    lastRttHealMs = now;
+    try {
+      const tiles = map.terrain?.tileManager?.getRenderableTiles?.() || [];
+      let healed = false;
+      for (const tile of tiles) {
+        if (tile && tile.rtt && tile.rtt.length && !tile.rttFingerprint?.satellite) {
+          tile.rtt = [];
+          healed = true;
+        }
+      }
+      if (healed) map.triggerRepaint();
+    } catch {}
+  };
+  map.on("sourcedata", _droneState.satLoadHandler);
+
   _syncDroneButtons();
   _updateDroneHud(_dronePoseAt(path, 0));
 
-  // Pre-warm Satellite + DEM tiles across the trail before launching Act 1.
+  // Pre-warm Satellite + DEM tiles across the trail at pitch 54° so enable3DTerrainSafely
+  // attaches 3D terrain immediately without an extra tilt animation.
   try {
-    map.fitBounds(path.bounds, { padding: 64, maxZoom: 14.5, pitch: 45, duration: 0 });
+    map.fitBounds(path.bounds, { padding: 64, maxZoom: 14.5, pitch: 54, duration: 0 });
   } catch {}
 
   const launch = () => {

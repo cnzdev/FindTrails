@@ -144,6 +144,18 @@ def test_drone_flyover_wiring_and_pose_math():
     # Flown route is always drawn via a dedicated overlay (not dependent on other layers).
     assert '"drone-route"' in JS and "_setDroneRoute(map, path)" in JS
     assert "if (sameMode) return;" not in JS
+    # High-elevation / RTT black-tile guards:
+    # 1) Planner raster layers disable fade so MapLibre v5 RTT never bakes opacity-0 black tiles.
+    assert 'id: "trip-satellite", type: "raster", source: "satellite"' in JS
+    trip_sat_line = next(ln for ln in JS.splitlines() if 'id: "trip-satellite"' in ln)
+    assert '"raster-fade-duration": 0' in trip_sat_line
+    # 2) Explore Drone Chase uses actual Explore basemap layer IDs (e-topo / e-satellite / e-osm).
+    assert 'setLayoutProperty("e-satellite", "visibility", "visible")' in JS
+    assert 'setLayoutProperty("explore-satellite"' not in JS
+    # 3) No double-exaggeration of queryTerrainElevation() in Drone Chase.
+    assert "Math.max(...samples) * exag" not in JS
+    # 4) RTT self-healing on satellite sourcedata + topo fallback kept under satellite.
+    assert "satLoadHandler" in JS and "tile.rttFingerprint?.satellite" in JS
     assert "m.queryTerrainElevation" in JS and "minAglM" in JS
 
     node = shutil.which("node")
