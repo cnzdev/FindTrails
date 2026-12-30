@@ -92,16 +92,6 @@
         <div class="filters">
           <div class="filters-subwindow-header">
             <span class="import-subwindow-title">FILTERS</span>
-            <select id="lib-sort" class="lib-sort-select" aria-label="Sort library trails" title="Sort trails in My Trails">
-              <option value="location">Sort: Location &amp; Name</option>
-              <option value="added_desc">Sort: Date Added (Newest)</option>
-              <option value="added_asc">Sort: Date Added (Oldest)</option>
-              <option value="name_asc">Sort: Name (A → Z)</option>
-              <option value="dist_desc">Sort: Distance (Longest)</option>
-              <option value="dist_asc">Sort: Distance (Shortest)</option>
-              <option value="elev_desc">Sort: Elev Gain (Most)</option>
-              <option value="rating_desc">Sort: Rating (Highest)</option>
-            </select>
           </div>
           <div class="filters-subwindow-body">
             <input type="search" id="lib-search" aria-label="Filter library by name or place" placeholder="Filter library by name or place..." />
@@ -136,6 +126,22 @@
               <button type="button" class="filter-chip" aria-pressed="false" data-diff-tier="double" title="Expert trails: double black pistes, MTB S4+, very hard/expert hiking. Click to show only selected difficulty tiers."><span class="diff-sym diff-double">◆◆</span> Double Black <span class="diff-count" data-diff-count="double">(0)</span></button>
               <button type="button" class="filter-chip active" aria-pressed="true" data-diff-tier="unknown" title="Trails with no difficulty data. On by default so untagged trails are not hidden; turn off to see only trails with a known difficulty.">? Unknown <span class="diff-count" data-diff-count="unknown">(0)</span></button>
             </div>
+          </div>
+        </div>
+
+        <div class="filters sort-subwindow">
+          <div class="filters-subwindow-header sort-subwindow-row">
+            <span class="import-subwindow-title">SORT</span>
+            <select id="lib-sort" class="lib-sort-select" aria-label="Sort library trails" title="Sort trails in My Trails">
+              <option value="location">Sort: Location &amp; Name</option>
+              <option value="added_desc">Sort: Date Added (Newest)</option>
+              <option value="added_asc">Sort: Date Added (Oldest)</option>
+              <option value="name_asc">Sort: Name (A → Z)</option>
+              <option value="dist_desc">Sort: Distance (Longest)</option>
+              <option value="dist_asc">Sort: Distance (Shortest)</option>
+              <option value="elev_desc">Sort: Elev Gain (Most)</option>
+              <option value="rating_desc">Sort: Rating (Highest)</option>
+            </select>
           </div>
         </div>
 
