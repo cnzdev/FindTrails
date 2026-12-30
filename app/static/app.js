@@ -1351,10 +1351,20 @@ function updateSatelliteDateBadge(targetMap, badgeId, activeLayerOrBool) {
   const zoom = targetMap.getZoom();
   const c = targetMap.getCenter();
 
+  const reposition = () => {
+    if (typeof _positionTrailInspector !== "function") return;
+    if (badgeId === "explore-sat-date-badge") {
+      _positionTrailInspector("explore-trail-inspector", ["explore-sat-date-badge", "explore-weather-card"]);
+    } else if (badgeId === "sat-date-badge") {
+      _positionTrailInspector("map-trail-inspector", ["sat-date-badge", "weather-card"]);
+    }
+  };
+
   if (layer === "satellite" || layer === "hybrid") {
     if (zoom < 7) {
       badge.textContent = "🛰 Satellite: zoom in for imagery date";
       badge.classList.remove("hidden");
+      reposition();
       return;
     }
     badge.classList.remove("hidden");
@@ -1366,6 +1376,7 @@ function updateSatelliteDateBadge(targetMap, badgeId, activeLayerOrBool) {
         } else {
           badge.textContent = "🛰 Imagery date unavailable here";
         }
+        reposition();
       })
       .catch(() => {});
     return;
@@ -1381,6 +1392,7 @@ function updateSatelliteDateBadge(targetMap, badgeId, activeLayerOrBool) {
         } else {
           badge.textContent = `🗺 ${label}: Live ${d?.source || "OpenStreetMap"}`;
         }
+        reposition();
       })
       .catch(() => {});
   }
@@ -2371,14 +2383,23 @@ function _positionTrailInspector(elId = "map-trail-inspector", topRightIds = ["s
   }
   el.classList.remove("user-moved");
   el.style.left = "";
-  // Stack cleanly below whatever is in the top-right (sat-date-badge sits at top:12px..38px).
-  let topPx = 46;
+  // Stack cleanly below whatever is in the top-right (sat-date-badge, weather-card, and wrapped map-controls).
+  let topPx = 48;
   const wrapRect = wrap.getBoundingClientRect();
+  const inspW = el.offsetWidth || 360;
+  const inspLeft = wrapRect.right - 52 - inspW;
   for (const id of topRightIds) {
     const other = document.getElementById(id);
     if (other && !other.classList.contains("hidden")) {
       const r = other.getBoundingClientRect();
       if (r.height > 0) topPx = Math.max(topPx, Math.round(r.bottom - wrapRect.top) + 8);
+    }
+  }
+  const controls = wrap.querySelector(":scope > .map-controls");
+  if (controls) {
+    const cr = controls.getBoundingClientRect();
+    if (cr.height > 0 && cr.right > inspLeft - 8) {
+      topPx = Math.max(topPx, Math.round(cr.bottom - wrapRect.top) + 8);
     }
   }
   el.style.top = `${topPx}px`;
