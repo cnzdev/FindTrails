@@ -2331,6 +2331,121 @@ function friendlySourceLabel(source) {
   return raw.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
+const TRAIL_INSPECTOR_POS_KEY = "findtrails.trailInspectorPos";
+let _trailInspectorSavedPos = (() => {
+  try {
+    const raw = localStorage.getItem(TRAIL_INSPECTOR_POS_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw);
+    if (Number.isFinite(Number(p?.left)) && Number.isFinite(Number(p?.top))) {
+      return { left: Number(p.left), top: Number(p.top) };
+    }
+  } catch {}
+  return null;
+})();
+
+function _saveTrailInspectorPos(pos) {
+  _trailInspectorSavedPos = pos ? { left: Math.round(pos.left), top: Math.round(pos.top) } : null;
+  try {
+    if (_trailInspectorSavedPos) localStorage.setItem(TRAIL_INSPECTOR_POS_KEY, JSON.stringify(_trailInspectorSavedPos));
+    else localStorage.removeItem(TRAIL_INSPECTOR_POS_KEY);
+  } catch {}
+}
+
+function _positionTrailInspector() {
+  const el = document.getElementById("map-trail-inspector");
+  const wrap = el?.parentElement;
+  if (!el || !wrap || el.classList.contains("hidden")) return;
+  if (_trailInspectorSavedPos) {
+    const cw = wrap.clientWidth;
+    const ch = wrap.clientHeight;
+    if (cw < 80 || ch < 80) return;
+    const ew = el.offsetWidth || 340;
+    const eh = el.offsetHeight || 150;
+    const left = Math.round(Math.max(8, Math.min(Math.max(8, cw - ew - 8), _trailInspectorSavedPos.left)));
+    const top = Math.round(Math.max(8, Math.min(Math.max(8, ch - eh - 8), _trailInspectorSavedPos.top)));
+    el.classList.add("user-moved");
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+    return;
+  }
+  el.classList.remove("user-moved");
+  el.style.left = "";
+  // Stack cleanly below whatever is currently visible in the top-right (sat-date-badge / weather-card).
+  let topPx = 12;
+  const wrapRect = wrap.getBoundingClientRect();
+  for (const id of ["sat-date-badge", "weather-card"]) {
+    const other = document.getElementById(id);
+    if (other && !other.classList.contains("hidden")) {
+      const r = other.getBoundingClientRect();
+      if (r.height > 0) topPx = Math.max(topPx, Math.round(r.bottom - wrapRect.top) + 8);
+    }
+  }
+  el.style.top = `${topPx}px`;
+}
+
+(function _initTrailInspectorDrag() {
+  const el = document.getElementById("map-trail-inspector");
+  const wrap = el?.parentElement;
+  if (!el || !wrap) return;
+  let drag = null;
+  const onMove = (e) => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    if (!drag.moved && Math.hypot(dx, dy) < 3) return;
+    drag.moved = true;
+    const ew = el.offsetWidth || 340;
+    const eh = el.offsetHeight || 150;
+    const left = Math.round(Math.max(8, Math.min(Math.max(8, wrap.clientWidth - ew - 8), drag.origLeft + dx)));
+    const top = Math.round(Math.max(8, Math.min(Math.max(8, wrap.clientHeight - eh - 8), drag.origTop + dy)));
+    el.classList.add("user-moved");
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+    drag.lastPos = { left, top };
+  };
+  const onEnd = (e) => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const movedPos = drag.moved ? drag.lastPos : null;
+    drag = null;
+    el.classList.remove("dragging");
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onEnd);
+    window.removeEventListener("pointercancel", onEnd);
+    if (movedPos) _saveTrailInspectorPos(movedPos);
+  };
+  el.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    if (!e.target.closest(".map-trail-inspector-header") || e.target.closest("button, a")) return;
+    e.preventDefault();
+    const wRect = wrap.getBoundingClientRect();
+    const eRect = el.getBoundingClientRect();
+    drag = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      origLeft: eRect.left - wRect.left,
+      origTop: eRect.top - wRect.top,
+      moved: false,
+      lastPos: null,
+    };
+    el.classList.add("dragging");
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+  });
+  el.addEventListener("dblclick", (e) => {
+    if (!e.target.closest(".map-trail-inspector-header") || e.target.closest("button, a")) return;
+    _saveTrailInspectorPos(null);
+    _positionTrailInspector();
+  });
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(() => {
+      if (!drag) _positionTrailInspector();
+    }).observe(wrap);
+  }
+})();
+
 function closeTrailInspector() {
   const el = document.getElementById("map-trail-inspector");
   if (el) {
@@ -2353,7 +2468,7 @@ function showTrailPopup(featureProps, lngLat) {
     : "";
   const popupDiffHtml = difficultyBadgeHtml(props.difficulty) || estimatedDifficultyBadgeHtml(props);
   const html = `
-    <div class="map-trail-inspector-header">
+    <div class="map-trail-inspector-header" title="Drag to move (double-click to reset to top-right)">
       <div class="popup-title">${escapeHtml(props.name)} ${activityIconsHtml(props.activities, props.name)}${customPill}</div>
       <button type="button" class="btn btn-sm btn-ghost map-trail-inspector-close" id="btn-close-trail-inspector" aria-label="Close trail details" title="Close">✕</button>
     </div>
@@ -2393,6 +2508,7 @@ function showTrailPopup(featureProps, lngLat) {
     inspector.innerHTML = html;
     inspector.dataset.trailId = String(props.id || "");
     inspector.classList.remove("hidden");
+    _positionTrailInspector();
     inspector.querySelector("#btn-close-trail-inspector")?.addEventListener("click", closeTrailInspector);
     return;
   }
