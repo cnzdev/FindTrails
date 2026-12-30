@@ -84,6 +84,12 @@ body {
   color: var(--muted);
   border-color: rgba(148, 163, 184, 0.35);
 }
+.brand-title-row .server-pill {
+  padding: 1px 7px;
+  font-size: 11px;
+  line-height: 1.35;
+  min-height: 0;
+}
 .version-pill:hover {
   color: var(--text);
   border-color: var(--accent);
