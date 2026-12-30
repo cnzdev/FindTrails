@@ -2331,13 +2331,21 @@ function friendlySourceLabel(source) {
   return raw.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
+function closeTrailInspector() {
+  const el = document.getElementById("map-trail-inspector");
+  if (el) {
+    el.classList.add("hidden");
+    el.innerHTML = "";
+  }
+}
+
 function showTrailPopup(featureProps, lngLat) {
   // Slim geo props carry id/name/device only; merge the full list row
   // (country/state/distance/difficulty/activities/start/...) over them.
   const props = { ...featureProps, ...(_libraryTrailById(featureProps?.id) || {}) };
   const rt = props.route_type || "One-Way";
-  const dirLat = props.start_lat ?? lngLat.lat;
-  const dirLon = props.start_lon ?? lngLat.lng;
+  const dirLat = props.start_lat ?? lngLat?.lat ?? props.center_lat;
+  const dirLon = props.start_lon ?? lngLat?.lng ?? props.center_lon;
   const fmt = preferredExportFmt();
   const isCustom = _isCustomTrail(props);
   const customPill = isCustom
@@ -2345,7 +2353,10 @@ function showTrailPopup(featureProps, lngLat) {
     : "";
   const popupDiffHtml = difficultyBadgeHtml(props.difficulty) || estimatedDifficultyBadgeHtml(props);
   const html = `
-    <div class="popup-title">${escapeHtml(props.name)} ${activityIconsHtml(props.activities, props.name)}${customPill}</div>
+    <div class="map-trail-inspector-header">
+      <div class="popup-title">${escapeHtml(props.name)} ${activityIconsHtml(props.activities, props.name)}${customPill}</div>
+      <button type="button" class="btn btn-sm btn-ghost map-trail-inspector-close" id="btn-close-trail-inspector" aria-label="Close trail details" title="Close">✕</button>
+    </div>
     <div class="popup-loc">${escapeHtml(props.country)} / ${escapeHtml(props.state)} • <b>${escapeHtml(rt)}</b></div>
     <div class="popup-stats">
       Distance: <b>${fmtDistWithType(props.distance_km, rt)}</b><br/>
@@ -2366,7 +2377,7 @@ function showTrailPopup(featureProps, lngLat) {
       })()}
       <a class="btn btn-sm" href="${drivingDirectionsUrl(dirLat, dirLon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
       ${globeButtonHtml(props.name, props.state, props.activities)}
-      <button class="btn btn-sm" data-action="reveal" data-id="${Number(props.id)}">Folder</button>
+      <button class="btn btn-sm" data-action="reveal" data-id="${Number(props.id)}">Open Folder</button>
       ${(() => {
         const pTrips = (typeof tripsState !== "undefined" && tripsState.memberships?.[String(props.id)]) || [];
         const locked = pTrips.length > 0;
@@ -2377,6 +2388,14 @@ function showTrailPopup(featureProps, lngLat) {
       })()}
     </div>
   `;
+  const inspector = document.getElementById("map-trail-inspector");
+  if (inspector) {
+    inspector.innerHTML = html;
+    inspector.dataset.trailId = String(props.id || "");
+    inspector.classList.remove("hidden");
+    inspector.querySelector("#btn-close-trail-inspector")?.addEventListener("click", closeTrailInspector);
+    return;
+  }
   new maplibregl.Popup({ maxWidth: "360px" }).setLngLat(lngLat).setHTML(html).addTo(state.map);
 }
 
