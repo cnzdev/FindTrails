@@ -3490,7 +3490,7 @@ function renderTrailList() {
     else trailGroupAll.push(t);
   }
 
-  const renderLibSection = (key, title, icon, items, { cap = null, emptyHint = "", renderItem = null } = {}) => {
+  const renderLibSection = (key, title, items, { cap = null, emptyHint = "", renderItem = null } = {}) => {
     const collapsed = !!_libSidebarCollapsed[key];
     const shown = !_libListShowAll && cap != null ? items.slice(0, cap) : items;
     const isEmpty = items.length === 0;
@@ -3507,7 +3507,7 @@ function renderTrailList() {
       <section class="explore-list-section lib-list-section explore-section-${key} ${isEmpty ? "is-empty" : ""}" data-lib-section-wrap="${key}">
         <button type="button" class="explore-section-header" data-lib-section-toggle="${key}" aria-expanded="${!collapsed && !isEmpty}" ${isEmpty ? `title="${escapeHtml(emptyHint)}"` : ""}>
           <span class="explore-section-caret" aria-hidden="true">${isEmpty ? "•" : collapsed ? "▸" : "▾"}</span>
-          <span class="explore-section-title">${icon} ${escapeHtml(title)}</span>
+          <span class="explore-section-title">${escapeHtml(title)}</span>
           <span class="explore-section-count">(${items.length})</span>
         </button>
         ${bodyHtml}
@@ -3516,14 +3516,14 @@ function renderTrailList() {
   };
 
   el.innerHTML =
-    renderLibSection("trips", "My Routes", "🗺", tripGroupAll, {
+    renderLibSection("trips", "My Routes", tripGroupAll, {
       emptyHint: "No saved Route Builder routes match the current filter",
     }) +
-    renderLibSection("pins", "My Pins", "📍", pinGroupAll, {
+    renderLibSection("pins", "My Pins", pinGroupAll, {
       emptyHint: "Right-click anywhere on a map to drop a saved pin",
       renderItem: (t) => _renderLibraryPinItemHtml(t, sortMode),
     }) +
-    renderLibSection("library", "My Trails", "★", trailGroupAll, {
+    renderLibSection("library", "My Trails", trailGroupAll, {
       cap: LIB_LIST_CAP,
       emptyHint: "No other My Trails tracks match the current filter",
     });
