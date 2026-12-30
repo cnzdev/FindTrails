@@ -28,11 +28,13 @@ SAMPLE_GPX = b"""<?xml version="1.0" encoding="UTF-8"?>
 
 
 def test_import_sync_header_and_send_modal_markup():
+    sync_box = HTML[HTML.index('id="sync-subwindow"') : HTML.index('id="import-subwindow"')]
+    assert ">SYNC<" in sync_box
+    assert 'id="btn-open-bulk-send"' in sync_box
+    assert 'id="btn-open-device-sync"' in sync_box
+    assert 'id="btn-open-strava-sync"' in sync_box
     imp = HTML[HTML.index('id="import-subwindow"') : HTML.index('class="filters"')]
-    assert ">SYNC<" in imp
-    assert 'id="btn-open-bulk-send"' in imp
-    assert 'id="btn-open-device-sync"' in imp
-    assert 'id="btn-open-strava-sync"' in imp
+    assert ">IMPORT<" in imp
 
     # Top-level library Folder button sits next to Fit All
     lh = HTML[HTML.index('class="list-header"') : HTML.index('id="trail-list"')]
