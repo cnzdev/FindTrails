@@ -73,7 +73,7 @@ def test_library_sidebar_groups_moveable_popups_and_local_server_badge():
 
     # 2) My Trails left sidebar split into My Trips & My Trails sections
     assert "function _isLibraryTripTrail" in JS
-    assert 'renderLibSection("trips", "Planned Routes"' in JS
+    assert 'renderLibSection("trips", "Built Routes"' in JS
     assert 'renderLibSection("library", "Saved Trails"' in JS
     assert "data-lib-section-toggle" in JS
     # Only actual saved Trip plans (source === "planned_trip") belong under My Trips,

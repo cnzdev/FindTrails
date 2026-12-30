@@ -528,6 +528,7 @@ document.addEventListener("click", (event) => {
     case "zoom-trail": window.zoomToTrail(id); break;
     case "open-send": stop(); window.openSendModal(id); break;
     case "open-editor": stop(); window.openGpxEditor(id); break;
+    case "open-trip-builder": stop(); window.openPlannedRouteInBuilder(Number(el.dataset.tripId), id); break;
     case "edit-pin": stop(); window.openEditPinModal(id); break;
     case "drop-pin-at": {
       stop();
@@ -2311,7 +2312,12 @@ function showTrailPopup(featureProps, lngLat) {
       <a class="btn btn-sm" href="/api/trails/${Number(props.id)}/download?fmt=${encodeURIComponent(fmt)}" style="text-decoration:none;">↓ ${fmt.toUpperCase()}</a>
       <button class="btn btn-sm" data-action="open-send" data-id="${Number(props.id)}">Send to Device</button>
       <button class="btn btn-sm" type="button" data-action="open-share" data-id="${Number(props.id)}" aria-haspopup="menu" aria-expanded="false" title="Share this trail">Share</button>
-      <button class="btn btn-sm" data-action="open-editor" data-id="${Number(props.id)}">Edit GPX</button>
+      ${(() => {
+        const ptid = _plannedTripIdForTrail(props);
+        return ptid
+          ? `<button class="btn btn-sm" data-action="open-trip-builder" data-trip-id="${ptid}" data-id="${Number(props.id)}" title="Open and edit this route in Route Builder">Edit in Route Builder</button>`
+          : `<button class="btn btn-sm" data-action="open-editor" data-id="${Number(props.id)}">Edit GPX</button>`;
+      })()}
       <a class="btn btn-sm" href="${drivingDirectionsUrl(dirLat, dirLon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
       ${globeButtonHtml(props.name, props.state, props.activities)}
       <button class="btn btn-sm" data-action="reveal" data-id="${Number(props.id)}">Folder</button>
@@ -3362,11 +3368,31 @@ function _isPinTrail(t) {
 
 function _isLibraryTripTrail(t) {
   if (!t) return false;
-  // Only actual saved Trip plans belong under "My Trips"; individual trails
-  // merely referenced as segments of a trip stay under "My Trails" (with their
+  // Only actual saved Trip plans belong under "Built Routes"; individual trails
+  // merely referenced as segments of a trip stay under "Saved Trails" (with their
   // "Used in: <trip>" badge).
   return String(t.source || "").trim().toLowerCase() === "planned_trip";
 }
+
+function _plannedTripIdForTrail(t) {
+  if (!_isLibraryTripTrail(t)) return null;
+  const full = t.source_id ? t : (state.trails || []).find((x) => Number(x.id) === Number(t.id)) || t;
+  const m = String(full.source_id || "").match(/^trip:(\d+)$/);
+  return m ? Number(m[1]) : null;
+}
+
+window.openPlannedRouteInBuilder = async function (tripId, fallbackTrailId = null) {
+  document.querySelector('.tab-btn[data-tab="trips"]')?.click();
+  if (Number.isFinite(Number(tripId)) && Number(tripId) > 0) {
+    try {
+      await openTrip(Number(tripId), { preserveSelection: false, fitMap: true });
+      return;
+    } catch {}
+  }
+  if (Number.isFinite(Number(fallbackTrailId)) && Number(fallbackTrailId) > 0) {
+    window.openGpxEditor(Number(fallbackTrailId));
+  }
+};
 
 function _renderLibraryTrailItemHtml(t, sortMode) {
   const rt = t.route_type || "One-Way";
@@ -3387,6 +3413,7 @@ function _renderLibraryTrailItemHtml(t, sortMode) {
   const btnCls = isDevice ? "btn-purple" : "";
   const fmt = preferredExportFmt();
   const tripNames = (typeof tripsState !== "undefined" && tripsState.memberships?.[String(t.id)]) || [];
+  const plannedTripId = _plannedTripIdForTrail(t);
   const typeIcons = activityIconsHtml(t.activities, `${t.name || ""} ${t.notes || ""}`);
   const diffHtml = difficultyBadgeHtml(t.difficulty) || estimatedDifficultyBadgeHtml(t);
   return `
@@ -3414,7 +3441,9 @@ function _renderLibraryTrailItemHtml(t, sortMode) {
       <a class="btn btn-sm ${isDevice ? "btn-purple" : ""}" href="/api/trails/${Number(t.id)}/download?fmt=${encodeURIComponent(fmt)}" style="text-decoration:none;" data-action="stop">↓ ${fmt.toUpperCase()}</a>
       <button class="btn btn-sm ${btnCls}" type="button" data-action="open-send" data-id="${Number(t.id)}">Send</button>
       <button class="btn btn-sm" type="button" data-action="open-share" data-id="${Number(t.id)}" aria-haspopup="menu" aria-expanded="false" title="Share this trail">Share</button>
-      <button class="btn btn-sm ${isDevice ? "btn-purple" : ""}" type="button" title="Edit GPX copy (2D/3D Topo & Satellite)" data-action="open-editor" data-id="${Number(t.id)}">Edit</button>
+      ${plannedTripId
+        ? `<button class="btn btn-sm" type="button" title="Open and edit this route in Route Builder" data-action="open-trip-builder" data-trip-id="${plannedTripId}" data-id="${Number(t.id)}">Edit</button>`
+        : `<button class="btn btn-sm ${isDevice ? "btn-purple" : ""}" type="button" title="Edit GPX copy (2D/3D Topo & Satellite)" data-action="open-editor" data-id="${Number(t.id)}">Edit</button>`}
       <a class="btn btn-sm btn-ghost" href="${drivingDirectionsUrl(t.start_lat, t.start_lon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;" data-action="stop">${STEERING_WHEEL_SVG}</a>
       ${globeButtonHtml(t.name, t.state, t.activities)}
       <button class="btn btn-sm btn-ghost ${tripNames.length ? "btn-icon-trash-locked" : "btn-danger-ghost"} btn-icon-trash" type="button" ${tripNames.length ? "disabled" : ""} title="${escapeHtml(tripNames.length ? `Used in route: ${tripNames.join(", ")} — delete that route in Route Builder first to delete this trail` : "Delete trail from library")}" aria-label="${escapeHtml(tripNames.length ? `Cannot delete ${t.name} while used in route ${tripNames.join(", ")}` : `Delete ${t.name}`)}" data-action="open-delete" data-id="${Number(t.id)}">${TRASH_ICON_SVG}</button>
@@ -3425,6 +3454,7 @@ function _renderLibraryTrailItemHtml(t, sortMode) {
 
 function _renderLibraryPinItemHtml(t, sortMode) {
   const tripNames = (typeof tripsState !== "undefined" && tripsState.memberships?.[String(t.id)]) || [];
+  const plannedTripId = _plannedTripIdForTrail(t);
   const latStr = Number.isFinite(Number(t.start_lat)) ? Number(t.start_lat).toFixed(5) : "—";
   const lonStr = Number.isFinite(Number(t.start_lon)) ? Number(t.start_lon).toFixed(5) : "—";
   const showAddedDate = (sortMode === "added_desc" || sortMode === "added_asc") && t.created_at;
@@ -3516,7 +3546,7 @@ function renderTrailList() {
   };
 
   el.innerHTML =
-    renderLibSection("trips", "Planned Routes", tripGroupAll, {
+    renderLibSection("trips", "Built Routes", tripGroupAll, {
       emptyHint: "No saved Route Builder routes match the current filter",
     }) +
     renderLibSection("pins", "Saved Pins", pinGroupAll, {
@@ -6578,6 +6608,7 @@ function renderExploreSidebarList(decorated) {
 
   const _renderExplorePinRowHtml = (t) => {
     const tripNames = (typeof tripsState !== "undefined" && tripsState.memberships?.[String(t.id)]) || [];
+  const plannedTripId = _plannedTripIdForTrail(t);
     const lockedByTrip = tripNames.length > 0;
     const delTitle = lockedByTrip
       ? `Used in route: ${tripNames.join(", ")} — delete that route in Route Builder first to delete this pin`
