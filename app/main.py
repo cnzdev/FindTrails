@@ -4479,8 +4479,9 @@ def api_delete_snapshot(snapshot_id: str) -> dict[str, Any]:
 # staged share by server ID (+ file index) only — never by path.
 
 class ShareStageRequest(BaseModel):
-    kind: str  # trail | trip | snapshot
+    kind: str  # trail | trails | trip | snapshot
     trail_id: int | None = None
+    trail_ids: list[int] | None = None
     trip_id: int | None = None
     snapshot_id: str | None = None
     fmt: str | None = None
@@ -4565,6 +4566,58 @@ def api_share_stage(req: ShareStageRequest) -> dict[str, Any]:
             trail["name"],
             subject=f"trail:{req.trail_id}:{chosen}",
         )
+    if kind == "trails":
+        raw_ids = [int(i) for i in (req.trail_ids or []) if i]
+        seen_ids: set[int] = set()
+        ordered_ids = [i for i in raw_ids if not (i in seen_ids or seen_ids.add(i))]
+        if not ordered_ids:
+            raise HTTPException(status_code=400, detail="trail_ids is required")
+        chosen = (req.fmt or load_settings().preferred_export_format or "gpx").lower().strip()
+        if chosen not in ("gpx", "kml", "geojson"):
+            raise HTTPException(status_code=400, detail="Format must be gpx, kml, or geojson")
+        from app.formats import export_gpx_as_geojson, export_gpx_as_kml
+        from app.trips import flatten_gpx_for_external_export
+
+        items: list[tuple[str, bytes]] = []
+        used_names: set[str] = set()
+        first_name = ""
+        for tid in ordered_ids:
+            trail = get_trail_by_id(tid, include_geojson=False)
+            if not trail:
+                continue
+            path = Path(trail["file_path"])
+            if not path.exists():
+                continue
+            raw = path.read_bytes()
+            if chosen == "gpx":
+                data = flatten_gpx_for_external_export(raw)
+            else:
+                converted = (
+                    export_gpx_as_kml(raw, trail["name"])
+                    if chosen == "kml"
+                    else export_gpx_as_geojson(raw, trail["name"])
+                )
+                data = converted.encode("utf-8") if isinstance(converted, str) else converted
+            stem = Path(trail["filename"]).stem or trail["name"] or f"trail-{tid}"
+            fname = f"{stem}.{chosen}"
+            if fname.lower() in used_names:
+                n_dup = 2
+                while f"{stem} ({n_dup}).{chosen}".lower() in used_names:
+                    n_dup += 1
+                fname = f"{stem} ({n_dup}).{chosen}"
+            used_names.add(fname.lower())
+            if not first_name:
+                first_name = trail["name"]
+            items.append((fname, data))
+        if not items:
+            raise HTTPException(status_code=404, detail="No matching trail files found on disk")
+        title = first_name if len(items) == 1 else f"FindTrails ({len(items)} trails)"
+        subj = (
+            f"trail:{ordered_ids[0]}:{chosen}"
+            if len(items) == 1
+            else f"trails:{','.join(str(i) for i in sorted(ordered_ids))}:{chosen}"
+        )
+        return _stage_or_http(items, title, subject=subj)
     if kind == "trip":
         if not req.trip_id:
             raise HTTPException(status_code=400, detail="trip_id is required")

@@ -475,3 +475,21 @@ def test_garmin_compatible_single_trkseg_export_and_custom_badge(env, monkeypatc
     assert 'id="lib-sort"' in html and 'value="added_desc"' in html and 'value="added_asc"' in html
     assert ".mini-tag.custom-badge" in css
     assert "function _isCustomTrail" in js_now and "function _sortLibraryTrails" in js_now
+
+    # Multi-trail Send -> Temp Link & QR staging zips 2+ selected trails
+    staged_multi = c.post(
+        "/api/share/stage",
+        headers=AUTH,
+        json={"kind": "trails", "trail_ids": [t1["id"], t2["id"]], "fmt": "gpx"},
+    )
+    assert staged_multi.status_code == 200
+    manifest = staged_multi.json()["share"]
+    assert len(manifest["files"]) == 2
+    found_share = share.get_staged_share(manifest["share_id"])
+    assert found_share is not None
+    zip_name, zip_bytes = share_link.bundle_for_link(found_share[0], found_share[1])
+    assert zip_name.endswith(".zip")
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        assert len(zf.namelist()) == 2
+    assert 'id="btn-send-temp-link"' in html
+    assert '"btn-send-temp-link"' in js_now

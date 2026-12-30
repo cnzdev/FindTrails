@@ -9429,6 +9429,7 @@ function updateSendModalState() {
     "btn-send-garmin-connect",
     "btn-send-garmin-explore",
     "btn-send-apple-phone",
+    "btn-send-temp-link",
     "btn-send-export-files",
     "btn-send-strava-upload",
     "btn-send-strava-route",
@@ -9755,7 +9756,7 @@ if (_btnSendOpenDeviceSync) {
 
 const _SEND_ACTION_IDS = [
   "btn-send-garmin-connect", "btn-send-garmin-explore", "btn-send-apple-phone",
-  "btn-send-export-files", "btn-send-strava-upload", "btn-send-strava-route",
+  "btn-send-temp-link", "btn-send-export-files", "btn-send-strava-upload", "btn-send-strava-route",
 ];
 async function _runSendAction(btnId, label, fn) {
   const btn = document.getElementById(btnId);
@@ -9829,6 +9830,34 @@ document.getElementById("btn-send-apple-phone").addEventListener("click", () => 
     }
   });
 });
+
+const _btnSendTempLink = document.getElementById("btn-send-temp-link");
+if (_btnSendTempLink) {
+  _btnSendTempLink.addEventListener("click", () => {
+    const chosen = getSelectedSendTrails();
+    if (!chosen.length) return;
+    _runSendAction("btn-send-temp-link", "Preparing link…", async () => {
+      try {
+        const fmt = getSelectedExportFormat();
+        const payload = chosen.length === 1
+          ? { kind: "trail", trail_id: chosen[0].id, fmt }
+          : { kind: "trails", trail_ids: chosen.map((t) => t.id), fmt };
+        const staged = await api("/api/share/stage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const title = chosen.length === 1
+          ? chosen[0].name
+          : `${chosen.length} Selected Trails (.zip)`;
+        closeSendModal();
+        openShareLinkDialog({ title, text: title }, staged);
+      } catch (err) {
+        toast(err.message, "err");
+      }
+    });
+  });
+}
 
 const _btnSendExportFiles = document.getElementById("btn-send-export-files");
 if (_btnSendExportFiles) {
