@@ -71,10 +71,11 @@ def test_zero_length_connector_exempt_from_zero_distance(tmp_path):
         "direct_junction_connector.gpx",
         _gpx([(33.5118, -111.9449, 425), (33.5118, -111.9449, 425)]),
     )
-    # Regular trails still flag zero_distance
+    # Regular trails still flag zero_distance with point count & span in m/ft
     status_reg, issues_reg, _ = inspect_gpx_file(path, source="osm_park")
     assert status_reg == "error"
     assert "zero_distance" in [i["code"] for i in issues_reg]
+    assert "2 points spanning 0 m / 0 ft" in issues_reg[0]["message"]
 
     # Saved direct-junction connectors are exempt from zero_distance
     status_conn, issues_conn, _ = inspect_gpx_file(path, source="connector")

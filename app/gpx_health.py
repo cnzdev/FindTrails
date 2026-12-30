@@ -130,11 +130,16 @@ def inspect_gpx_file(
             }
         )
     elif total_dist_m < 20.0 and str(source or "").strip().lower() != "connector":
+        dist_m_str = f"{total_dist_m:.1f}".rstrip("0").rstrip(".")
+        dist_ft = round(total_dist_m * 3.28084)
         issues.append(
             {
                 "code": "zero_distance",
                 "severity": "error",
-                "message": "Track has virtually zero length (all points are stacked in one spot).",
+                "message": (
+                    f"Track is very short ({total_pts} points spanning "
+                    f"{dist_m_str} m / {dist_ft} ft)."
+                ),
                 "fixable": False,
             }
         )
