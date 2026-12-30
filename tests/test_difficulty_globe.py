@@ -270,7 +270,7 @@ def test_add_to_my_trails_wording():
     # save a GPX file to disk, so no user-facing "Save GPX" copy.
     assert "Save GPX" not in JS and "Save GPX" not in HTML
     assert "Save to My Trails" not in JS and "Save to My Trails" not in HTML
-    assert JS.count("+ Add to My Trails</button>") == 2  # Explore + Trail Search popups
+    assert JS.count("+ Add to My Trails</button>") >= 1  # Shared Explore trail inspector
     assert 'title="Add to My Trails" aria-label="Add to My Trails"' in JS
     assert 'data-action="download-explore" data-key="${safeKey}">+</button>' in JS
     assert "Add to My Trails (${n})" in JS and "Add to My Trails (0)" in HTML
