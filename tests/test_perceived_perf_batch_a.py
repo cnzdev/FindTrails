@@ -138,11 +138,11 @@ def test_list_slim_fields_etag_304_and_invalidation(db):
     assert resp.status_code == 200
     etag = resp.headers["etag"]
     trail = json.loads(resp.body)["trails"][0]
-    for dropped in ("filename", "file_path", "source_id", "source_url", "sha256",
+    for dropped in ("filename", "file_path", "source_url", "sha256",
                     "end_lat", "end_lon", "center_lat", "center_lon",
                     "point_count"):
         assert dropped not in trail
-    for kept in ("id", "name", "country", "state", "source", "distance_km",
+    for kept in ("id", "name", "country", "state", "source", "source_id", "distance_km",
                  "elevation_gain_m", "route_type", "difficulty", "activities",
                  "gpx_date", "user_rating", "notes", "min_lat", "max_lat",
                  "min_lon", "max_lon", "start_lat", "start_lon",
