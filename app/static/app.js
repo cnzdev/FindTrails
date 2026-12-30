@@ -3243,8 +3243,8 @@ async function _refreshLibraryInner({ seq, params, listOnly, zoomBucket, bbox })
     const cN = Number(summary.total_countries || 0);
     const sN = Number(summary.total_states || 0);
     const cachedN = Number(summary.cached_discovered || 0);
-    document.getElementById("header-stats").textContent =
-      `${tN} ${tN === 1 ? "saved trail" : "saved trails"} • ${cachedN.toLocaleString()} ${cachedN === 1 ? "cached trail" : "cached trails"} • ${cN} ${cN === 1 ? "country" : "countries"} • ${sN} ${sN === 1 ? "state" : "states"} • ${summary.total_distance_km} km / ${totalMi} mi`;
+    window._headerStatsMeta = { tN, cN, sN, totalKm: summary.total_distance_km, totalMi };
+    _renderHeaderStats(cachedN);
     const cacheEl = document.getElementById("cache-count");
     if (cacheEl) cacheEl.textContent = summary.cached_discovered ?? 0;
 
@@ -14560,11 +14560,22 @@ async function loadRecordedPacesInfo() {
   } catch {}
 }
 
+function _renderHeaderStats(cachedCount) {
+  const m = window._headerStatsMeta;
+  const hs = document.getElementById("header-stats");
+  if (!m || !hs) return;
+  const cachedN = Number(cachedCount || 0);
+  hs.textContent =
+    `${m.tN} ${m.tN === 1 ? "saved trail" : "saved trails"} • ${cachedN.toLocaleString()} ${cachedN === 1 ? "cached trail" : "cached trails"} • ${m.cN} ${m.cN === 1 ? "country" : "countries"} • ${m.sN} ${m.sN === 1 ? "state" : "states"} • ${m.totalKm} km / ${m.totalMi} mi`;
+}
+
 async function refreshCacheCountBadge() {
   try {
     const res = await api("/api/cache/stats");
+    const total = Number(res.total_cached ?? 0);
     const el = document.getElementById("cache-count");
-    if (el) el.textContent = res.total_cached ?? 0;
+    if (el) el.textContent = total;
+    _renderHeaderStats(total);
   } catch {}
 }
 
