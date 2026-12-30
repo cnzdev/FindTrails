@@ -3106,16 +3106,15 @@ function _createChipFilterState() {
     include: new Set(),
     exclude: new Set(),
     mode: "all",
-    diffTiers: new Set(), // subset of green/blue/black/double; empty = any tagged tier
-    diffUnknown: true, // untagged trails stay visible unless explicitly turned off
+    diffTiers: new Set(), // subset of green/blue/black/double/unknown; empty = show all
   };
 }
 
 /* ---- Difficulty tiers -------------------------------------------------
-   Source labels normalized to 4 tiers: green / blue / black / double.
+   Source labels normalized to 5 tiers: green / blue / black / double / unknown.
    Federal NPS/USFS "Class 1-5" is development level, NOT difficulty, so
    it maps to "unknown" (label still displayed, neutral badge). */
-const DIFFICULTY_TIERS = ["green", "blue", "black", "double"];
+const DIFFICULTY_TIERS = ["green", "blue", "black", "double", "unknown"];
 
 function difficultyTier(diff) {
   const d = String(diff || "").trim().toLowerCase();
@@ -3130,14 +3129,12 @@ function difficultyTier(diff) {
   return "unknown";
 }
 
-/* Semantics: no tier selected = all tagged tiers pass; untagged pass iff
-   diffUnknown is on. So tiers+Unknown = tiers plus untagged, tiers only =
-   tagged matching, Unknown off + no tiers = tagged of any tier. */
+/* Semantics: no tier selected = all trails pass; when one or more tiers
+   (including "unknown") are selected, only trails in those tiers pass. */
 function _matchesDifficulty(filterState, diff) {
-  const tier = difficultyTier(diff);
-  if (tier === "unknown") return filterState.diffUnknown !== false;
   const tiers = filterState.diffTiers;
-  return !tiers || tiers.size === 0 || tiers.has(tier);
+  if (!tiers || tiers.size === 0) return true;
+  return tiers.has(difficultyTier(diff));
 }
 
 function _difficultyCounts(difficulties) {
@@ -3159,7 +3156,7 @@ function _wireDifficultyChipBar(containerSelector, filterState, onChange) {
   const syncVisuals = () => {
     buttons.forEach((b) => {
       const tier = b.dataset.diffTier;
-      const on = tier === "unknown" ? filterState.diffUnknown !== false : filterState.diffTiers.has(tier);
+      const on = filterState.diffTiers.has(tier);
       b.classList.toggle("active", on);
       b.setAttribute("aria-pressed", on ? "true" : "false");
     });
@@ -3167,9 +3164,7 @@ function _wireDifficultyChipBar(containerSelector, filterState, onChange) {
   buttons.forEach((btn) => {
     btn.addEventListener("click", () => {
       const tier = btn.dataset.diffTier;
-      if (tier === "unknown") {
-        filterState.diffUnknown = filterState.diffUnknown === false;
-      } else if (filterState.diffTiers.has(tier)) {
+      if (filterState.diffTiers.has(tier)) {
         filterState.diffTiers.delete(tier);
       } else {
         filterState.diffTiers.add(tier);
@@ -3191,8 +3186,7 @@ function _wireTriStateChipBar(containerSelector, filterState, onChange) {
       filterState.include.size > 0 ||
       filterState.exclude.size > 0 ||
       filterState.mode !== "all" ||
-      (filterState.diffTiers && filterState.diffTiers.size > 0) ||
-      filterState.diffUnknown === false;
+      (filterState.diffTiers && filterState.diffTiers.size > 0);
     buttons.forEach((b) => {
       const c = b.dataset.chip;
       b.classList.remove("active", "excluded");
@@ -3223,7 +3217,6 @@ function _wireTriStateChipBar(containerSelector, filterState, onChange) {
         filterState.exclude.clear();
         filterState.mode = "all";
         if (filterState.diffTiers) filterState.diffTiers.clear();
-        filterState.diffUnknown = true;
         if (typeof filterState._syncDiffVisuals === "function") filterState._syncDiffVisuals();
       } else if (TRI_STATE_ACTIVITY_CHIPS.has(c)) {
         if (filterState.include.has(c)) {
@@ -16720,7 +16713,6 @@ function _serializeChipState(fs) {
     exclude: [...(fs?.exclude || [])],
     mode: fs?.mode || "all",
     diffTiers: [...(fs?.diffTiers || [])],
-    diffUnknown: fs?.diffUnknown !== false,
   };
 }
 
@@ -16736,11 +16728,9 @@ function _restoreChipState(fs, saved) {
   for (const t of saved.diffTiers || []) {
     if (DIFFICULTY_TIERS.includes(t)) fs.diffTiers.add(t);
   }
-  fs.diffUnknown = saved.diffUnknown !== false;
   // Legacy Trail Search easy/hard mode chips became difficulty tiers.
   if (fs.mode === "easy" || fs.mode === "hard") {
     for (const t of fs.mode === "easy" ? ["green", "blue"] : ["black", "double"]) fs.diffTiers.add(t);
-    fs.diffUnknown = false;
     fs.mode = "all";
   }
   if (typeof fs._syncVisuals === "function") fs._syncVisuals();

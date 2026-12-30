@@ -46,7 +46,7 @@ def _node(body: str) -> dict:
             "_restoreChipState",
         )
     )
-    probe = "const DIFFICULTY_TIERS = ['green','blue','black','double'];\n" + snippet + body
+    probe = "const DIFFICULTY_TIERS = ['green','blue','black','double','unknown'];\n" + snippet + body
     proc = subprocess.run(["node", "-e", probe], capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout)
@@ -82,24 +82,24 @@ console.log(JSON.stringify({ tiers: labels.map(difficultyTier) }));
 def test_difficulty_semantics_matrix():
     out = _node(
         """
-const mk = (tiers, unknown) => ({ diffTiers: new Set(tiers), diffUnknown: unknown });
+const mk = (tiers) => ({ diffTiers: new Set(tiers) });
 const cases = {
-  none_unknown_on: ["Green (Easy)", "Double Black", ""].map(d => _matchesDifficulty(mk([], true), d)),
-  blue_unknown_on: ["Blue (Intermediate)", "Green (Easy)", ""].map(d => _matchesDifficulty(mk(["blue"], true), d)),
-  blue_only: ["Blue (Intermediate)", "Green (Easy)", ""].map(d => _matchesDifficulty(mk(["blue"], false), d)),
-  tagged_any: ["Green (Easy)", "Double Black", ""].map(d => _matchesDifficulty(mk([], false), d)),
+  none_selected: ["Green (Easy)", "Double Black", ""].map(d => _matchesDifficulty(mk([]), d)),
+  blue_and_unknown: ["Blue (Intermediate)", "Green (Easy)", ""].map(d => _matchesDifficulty(mk(["blue", "unknown"]), d)),
+  blue_only: ["Blue (Intermediate)", "Green (Easy)", ""].map(d => _matchesDifficulty(mk(["blue"]), d)),
+  unknown_only: ["Green (Easy)", "Double Black", ""].map(d => _matchesDifficulty(mk(["unknown"]), d)),
   federal_is_unknown: [
-    _matchesDifficulty(mk(["green"], true), "Class 5 (Fully Developed)"),
-    _matchesDifficulty(mk(["green"], false), "Class 5 (Fully Developed)"),
+    _matchesDifficulty(mk(["green", "unknown"]), "Class 5 (Fully Developed)"),
+    _matchesDifficulty(mk(["green"]), "Class 5 (Fully Developed)"),
   ],
 };
 console.log(JSON.stringify(cases));
 """
     )
-    assert out["none_unknown_on"] == [True, True, True]
-    assert out["blue_unknown_on"] == [True, False, True]
+    assert out["none_selected"] == [True, True, True]
+    assert out["blue_and_unknown"] == [True, False, True]
     assert out["blue_only"] == [True, False, False]
-    assert out["tagged_any"] == [True, True, False]
+    assert out["unknown_only"] == [False, False, True]
     assert out["federal_is_unknown"] == [True, False]
 
 
@@ -125,29 +125,29 @@ def test_chip_state_persistence_and_legacy_modes():
     out = _node(
         """
 const fs = { include: new Set(["ski"]), exclude: new Set(), mode: "all",
-             diffTiers: new Set(["blue"]), diffUnknown: false };
+             diffTiers: new Set(["blue", "unknown"]) };
 const saved = _serializeChipState(fs);
 const fs2 = { include: new Set(), exclude: new Set(), mode: "all",
-              diffTiers: new Set(), diffUnknown: true };
+              diffTiers: new Set() };
 _restoreChipState(fs2, saved);
 const legacy = { include: new Set(), exclude: new Set(), mode: "all",
-                 diffTiers: new Set(), diffUnknown: true };
+                 diffTiers: new Set() };
 _restoreChipState(legacy, { include: [], exclude: [], mode: "hard" });
 const junk = { include: new Set(), exclude: new Set(), mode: "all",
-               diffTiers: new Set(), diffUnknown: true };
-_restoreChipState(junk, { diffTiers: ["blue", "bogus"], diffUnknown: true });
+               diffTiers: new Set() };
+_restoreChipState(junk, { diffTiers: ["blue", "unknown", "bogus"] });
 console.log(JSON.stringify({
-  saved, restored: [...fs2.diffTiers], restoredUnknown: fs2.diffUnknown,
+  saved, restored: [...fs2.diffTiers],
   legacyTiers: [...legacy.diffTiers].sort(), legacyMode: legacy.mode,
-  legacyUnknown: legacy.diffUnknown, junkTiers: [...junk.diffTiers],
+  junkTiers: [...junk.diffTiers],
 }));
 """
     )
-    assert out["saved"]["diffTiers"] == ["blue"] and out["saved"]["diffUnknown"] is False
-    assert out["restored"] == ["blue"] and out["restoredUnknown"] is False
+    assert out["saved"]["diffTiers"] == ["blue", "unknown"]
+    assert out["restored"] == ["blue", "unknown"]
     assert out["legacyTiers"] == ["black", "double"]
-    assert out["legacyMode"] == "all" and out["legacyUnknown"] is False
-    assert out["junkTiers"] == ["blue"]
+    assert out["legacyMode"] == "all"
+    assert out["junkTiers"] == ["blue", "unknown"]
 
 
 def test_globe_query_and_escaping():
@@ -196,8 +196,8 @@ def test_difficulty_chip_rows_both_views():
     for tier in ("green", "blue", "black", "double", "unknown"):
         assert HTML.count(f'data-diff-tier="{tier}"') == 3
         assert HTML.count(f'data-diff-count="{tier}"') == 3
-    # Unknown on by default, tiers off, in all three rows.
-    assert HTML.count('class="filter-chip active" aria-pressed="true" data-diff-tier="unknown"') == 3
+    # All difficulty tiers (including unknown) start off by default in all three rows.
+    assert HTML.count('class="filter-chip" aria-pressed="false" data-diff-tier="unknown"') == 3
     # Legacy single-mode easy/hard chips replaced by the tier row.
     assert 'data-chip="easy"' not in HTML and 'data-chip="hard"' not in HTML
     assert '_wireDifficultyChipBar("#explore-diff-chips"' in JS
