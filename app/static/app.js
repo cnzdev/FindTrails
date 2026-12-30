@@ -2303,8 +2303,7 @@ function showTrailPopup(featureProps, lngLat) {
     <div class="popup-loc">${escapeHtml(props.country)} / ${escapeHtml(props.state)} • <b>${escapeHtml(rt)}</b></div>
     <div class="popup-stats">
       Distance: <b>${fmtDistWithType(props.distance_km, rt)}</b><br/>
-      Elev Gain: <b>${props.elevation_gain_m > 0 ? "↗ " + fmtElev(props.elevation_gain_m) : "—"}</b><br/>
-      ${popupDiffHtml ? `Difficulty: ${popupDiffHtml}<br/>` : ""}
+      Elev Gain: <b>${props.elevation_gain_m > 0 ? "↗ " + fmtElev(props.elevation_gain_m) : "—"}</b>${popupDiffHtml ? ` • Difficulty: ${popupDiffHtml}` : ""}<br/>
       Source: ${escapeHtml(props.source)}${props.gpx_date ? ` (GPX date: ${escapeHtml(props.gpx_date)})` : ""}
     </div>
     <div class="popup-actions">
