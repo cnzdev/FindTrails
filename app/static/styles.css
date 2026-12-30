@@ -104,6 +104,11 @@ body {
   color: #bbf7d0;
 }
 
+.brand-title-row .subtitle {
+  margin-left: 4px;
+  white-space: nowrap;
+}
+
 .subtitle {
   font-size: 12px;
   color: var(--muted);
