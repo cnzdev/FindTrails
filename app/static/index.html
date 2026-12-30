@@ -80,10 +80,10 @@
           <div class="import-subwindow-header">
             <span class="import-subwindow-title">IMPORT</span>
             <div class="import-subwindow-actions">
-              <button class="btn btn-sm btn-ghost" id="btn-toggle-import-box" aria-label="Collapse or expand file and URL import options" type="button" title="Collapse or expand file and URL import options" style="padding:2px 6px;">▾</button>
+              <button class="btn btn-sm btn-ghost" id="btn-toggle-import-box" aria-label="Collapse or expand file and URL import options" aria-expanded="false" type="button" title="Collapse or expand file and URL import options">▸</button>
             </div>
           </div>
-          <div class="import-subwindow-body" id="import-subwindow-body">
+          <div class="import-subwindow-body hidden" id="import-subwindow-body">
             <div class="dropzone" id="dropzone">
               <input type="file" id="file-input" accept=".gpx,.kml,.kmz,.geojson,.json,.fit,.tcx" multiple hidden />
               <strong>Drop trail files here</strong> or <button class="link-btn" id="browse-btn" type="button">browse your computer</button>
