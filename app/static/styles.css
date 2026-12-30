@@ -3818,6 +3818,20 @@ body.drone-elev-open .drone-hud {
   width: 100%;
 }
 
+.basemap-switcher-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.basemap-switcher-wrap .hybrid-blend-pill {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  z-index: 25;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
 .hybrid-blend-pill {
   display: inline-flex;
   align-items: center;

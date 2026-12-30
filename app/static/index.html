@@ -160,22 +160,24 @@
       <div class="map-wrap">
         <div id="map"></div>
         <div class="map-controls">
-          <div class="btn-group" id="basemap-switcher">
-            <button class="map-btn active" aria-pressed="true" data-layer="topo">Topo</button>
-            <button class="map-btn" data-layer="satellite">Satellite</button>
-            <button class="map-btn" data-layer="hybrid" title="Satellite imagery overlaid with OpenTopoMap contours, trails &amp; labels (works in 2D &amp; 3D)">Hybrid</button>
-            <button class="map-btn" data-layer="osm">Streets</button>
-          </div>
-          <div class="hybrid-blend-pill hidden" id="map-hybrid-blend" title="Adjust Topo overlay strength &amp; DEM vector contours on Satellite imagery">
-            <label class="hybrid-blend-slider-wrap">
-              <span>Topo</span>
-              <input type="range" class="hybrid-blend-slider" data-hybrid-slider="map" min="0" max="85" step="1" value="44" aria-label="Topo overlay opacity" />
-              <span class="hybrid-blend-val">44%</span>
-            </label>
-            <label class="hybrid-contours-toggle" title="Overlay crisp vector elevation contour lines from 3D DEM tiles (slide Topo to 0% for pure Satellite + Contours)">
-              <input type="checkbox" class="hybrid-contours-chk" data-hybrid-contours="map" />
-              <span>Contours</span>
-            </label>
+          <div class="basemap-switcher-wrap">
+            <div class="btn-group" id="basemap-switcher">
+              <button class="map-btn active" aria-pressed="true" data-layer="topo">Topo</button>
+              <button class="map-btn" data-layer="satellite">Satellite</button>
+              <button class="map-btn" data-layer="osm">Streets</button>
+              <button class="map-btn" data-layer="hybrid" title="Satellite imagery overlaid with OpenTopoMap contours, trails &amp; labels (works in 2D &amp; 3D)">Hybrid</button>
+            </div>
+            <div class="hybrid-blend-pill hidden" id="map-hybrid-blend" title="Adjust Topo overlay strength &amp; DEM vector contours on Satellite imagery">
+              <label class="hybrid-blend-slider-wrap">
+                <span>Topo</span>
+                <input type="range" class="hybrid-blend-slider" data-hybrid-slider="map" min="0" max="85" step="1" value="44" aria-label="Topo overlay opacity" />
+                <span class="hybrid-blend-val">44%</span>
+              </label>
+              <label class="hybrid-contours-toggle" title="Overlay crisp vector elevation contour lines from 3D DEM tiles (slide Topo to 0% for pure Satellite + Contours)">
+                <input type="checkbox" class="hybrid-contours-chk" data-hybrid-contours="map" />
+                <span>Contours</span>
+              </label>
+            </div>
           </div>
           <button class="map-btn" id="btn-projection" title="Toggle 3D Globe / Flat Map">3D Globe</button>
           <button class="map-btn" id="btn-terrain" title="Toggle 3D Mountain Terrain & Tilt">3D Terrain</button>
@@ -287,22 +289,24 @@
             <div class="trip-map-wrap" id="trip-map-wrap">
               <div id="trip-map" class="trip-map"></div>
               <div class="trip-map-overlay-controls">
-                <div class="btn-group" id="trip-basemap-switcher">
-                  <button class="map-btn active" aria-pressed="true" data-layer="topo" type="button">Topo</button>
-                  <button class="map-btn" data-layer="satellite" type="button">Satellite</button>
-                  <button class="map-btn" data-layer="hybrid" type="button" title="Satellite imagery overlaid with OpenTopoMap contours, trails &amp; labels (works in 2D &amp; 3D)">Hybrid</button>
-                  <button class="map-btn" data-layer="osm" type="button">Streets</button>
-                </div>
-                <div class="hybrid-blend-pill hidden" id="trip-hybrid-blend" title="Adjust Topo overlay strength &amp; DEM vector contours on Satellite imagery">
-                  <label class="hybrid-blend-slider-wrap">
-                    <span>Topo</span>
-                    <input type="range" class="hybrid-blend-slider" data-hybrid-slider="trip" min="0" max="85" step="1" value="44" aria-label="Topo overlay opacity" />
-                    <span class="hybrid-blend-val">44%</span>
-                  </label>
-                  <label class="hybrid-contours-toggle" title="Overlay crisp vector elevation contour lines from 3D DEM tiles (slide Topo to 0% for pure Satellite + Contours)">
-                    <input type="checkbox" class="hybrid-contours-chk" data-hybrid-contours="trip" />
-                    <span>Contours</span>
-                  </label>
+                <div class="basemap-switcher-wrap">
+                  <div class="btn-group" id="trip-basemap-switcher">
+                    <button class="map-btn active" aria-pressed="true" data-layer="topo" type="button">Topo</button>
+                    <button class="map-btn" data-layer="satellite" type="button">Satellite</button>
+                    <button class="map-btn" data-layer="osm" type="button">Streets</button>
+                    <button class="map-btn" data-layer="hybrid" type="button" title="Satellite imagery overlaid with OpenTopoMap contours, trails &amp; labels (works in 2D &amp; 3D)">Hybrid</button>
+                  </div>
+                  <div class="hybrid-blend-pill hidden" id="trip-hybrid-blend" title="Adjust Topo overlay strength &amp; DEM vector contours on Satellite imagery">
+                    <label class="hybrid-blend-slider-wrap">
+                      <span>Topo</span>
+                      <input type="range" class="hybrid-blend-slider" data-hybrid-slider="trip" min="0" max="85" step="1" value="44" aria-label="Topo overlay opacity" />
+                      <span class="hybrid-blend-val">44%</span>
+                    </label>
+                    <label class="hybrid-contours-toggle" title="Overlay crisp vector elevation contour lines from 3D DEM tiles (slide Topo to 0% for pure Satellite + Contours)">
+                      <input type="checkbox" class="hybrid-contours-chk" data-hybrid-contours="trip" />
+                      <span>Contours</span>
+                    </label>
+                  </div>
                 </div>
                 <button class="map-btn" id="btn-trip-terrain" type="button" aria-pressed="false" title="Toggle 3D Mountain Terrain &amp; Tilt (Right-drag to rotate/tilt)">3D Terrain</button>
                 <button class="map-btn" id="btn-trip-box-zoom" type="button" title="Drag a box on the map to zoom into an area (or hold Shift + Drag anytime)">⬚ Box Zoom</button>
@@ -653,22 +657,24 @@
           <button class="map-btn explore-sidebar-reopen hidden" id="btn-explore-sidebar-open" type="button" title="Show trail list">▶ Trails</button>
 
         <div class="map-controls">
-          <div class="btn-group" id="explore-basemap-switcher">
-            <button class="map-btn active" aria-pressed="true" data-layer="topo" type="button">Topo</button>
-            <button class="map-btn" data-layer="satellite" type="button">Satellite</button>
-            <button class="map-btn" data-layer="hybrid" type="button" title="Satellite imagery overlaid with OpenTopoMap contours, trails &amp; labels (works in 2D &amp; 3D)">Hybrid</button>
-            <button class="map-btn" data-layer="osm" type="button">Streets</button>
-          </div>
-          <div class="hybrid-blend-pill hidden" id="explore-hybrid-blend" title="Adjust Topo overlay strength &amp; DEM vector contours on Satellite imagery">
-            <label class="hybrid-blend-slider-wrap">
-              <span>Topo</span>
-              <input type="range" class="hybrid-blend-slider" data-hybrid-slider="explore" min="0" max="85" step="1" value="44" aria-label="Topo overlay opacity" />
-              <span class="hybrid-blend-val">44%</span>
-            </label>
-            <label class="hybrid-contours-toggle" title="Overlay crisp vector elevation contour lines from 3D DEM tiles (slide Topo to 0% for pure Satellite + Contours)">
-              <input type="checkbox" class="hybrid-contours-chk" data-hybrid-contours="explore" />
-              <span>Contours</span>
-            </label>
+          <div class="basemap-switcher-wrap">
+            <div class="btn-group" id="explore-basemap-switcher">
+              <button class="map-btn active" aria-pressed="true" data-layer="topo" type="button">Topo</button>
+              <button class="map-btn" data-layer="satellite" type="button">Satellite</button>
+              <button class="map-btn" data-layer="osm" type="button">Streets</button>
+              <button class="map-btn" data-layer="hybrid" type="button" title="Satellite imagery overlaid with OpenTopoMap contours, trails &amp; labels (works in 2D &amp; 3D)">Hybrid</button>
+            </div>
+            <div class="hybrid-blend-pill hidden" id="explore-hybrid-blend" title="Adjust Topo overlay strength &amp; DEM vector contours on Satellite imagery">
+              <label class="hybrid-blend-slider-wrap">
+                <span>Topo</span>
+                <input type="range" class="hybrid-blend-slider" data-hybrid-slider="explore" min="0" max="85" step="1" value="44" aria-label="Topo overlay opacity" />
+                <span class="hybrid-blend-val">44%</span>
+              </label>
+              <label class="hybrid-contours-toggle" title="Overlay crisp vector elevation contour lines from 3D DEM tiles (slide Topo to 0% for pure Satellite + Contours)">
+                <input type="checkbox" class="hybrid-contours-chk" data-hybrid-contours="explore" />
+                <span>Contours</span>
+              </label>
+            </div>
           </div>
           <button class="map-btn" id="btn-explore-projection" type="button">3D Globe</button>
           <button class="map-btn" id="btn-explore-terrain" type="button">3D Terrain</button>
