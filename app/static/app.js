@@ -2371,8 +2371,8 @@ function _positionTrailInspector(elId = "map-trail-inspector", topRightIds = ["s
   }
   el.classList.remove("user-moved");
   el.style.left = "";
-  // Stack cleanly below whatever is currently visible in the top-right.
-  let topPx = 12;
+  // Stack cleanly below whatever is in the top-right (sat-date-badge sits at top:12px..38px).
+  let topPx = 46;
   const wrapRect = wrap.getBoundingClientRect();
   for (const id of topRightIds) {
     const other = document.getElementById(id);
