@@ -224,6 +224,106 @@ function prefersReducedMotion() {
 }
 function motionDuration(ms) { return prefersReducedMotion() ? 0 : ms; }
 
+/* Subtle Start -> End directional "crawling ants" flow overlay shared across
+   My Trails, Explore, and Route Builder. Each frame advances +0.4 line-widths
+   along `a_linesofar` (period 4.0: 1.2 dash + 2.8 gap) so motion flows strictly
+   from Start to End, pausing automatically when idle, hidden, or reduced-motion. */
+const TRAIL_FLOW_ANTS_FRAMES = [
+  [1.2, 2.8],
+  [0, 0.4, 1.2, 2.4],
+  [0, 0.8, 1.2, 2.0],
+  [0, 1.2, 1.2, 1.6],
+  [0, 1.6, 1.2, 1.2],
+  [0, 2.0, 1.2, 0.8],
+  [0, 2.4, 1.2, 0.4],
+  [0, 2.8, 1.2, 0],
+  [0.4, 2.8, 0.8, 0],
+  [0.8, 2.8, 0.4, 0],
+];
+
+const _trailFlowState = {
+  entries: new Map(), // key -> { map, layerId, sourceId, active }
+  timer: null,
+  step: 0,
+};
+
+function _syncTrailFlowTimer() {
+  let anyActive = false;
+  for (const e of _trailFlowState.entries.values()) {
+    if (e.active) { anyActive = true; break; }
+  }
+  if (!anyActive || prefersReducedMotion()) {
+    if (_trailFlowState.timer) {
+      clearInterval(_trailFlowState.timer);
+      _trailFlowState.timer = null;
+    }
+    return;
+  }
+  if (_trailFlowState.timer) return;
+  _trailFlowState.timer = setInterval(() => {
+    if (typeof document !== "undefined" && document.hidden) return;
+    _trailFlowState.step = (_trailFlowState.step + 1) % TRAIL_FLOW_ANTS_FRAMES.length;
+    const dash = TRAIL_FLOW_ANTS_FRAMES[_trailFlowState.step];
+    for (const e of _trailFlowState.entries.values()) {
+      if (!e.active || !e.map || e.map._droneFlightActive) continue;
+      try {
+        if (typeof e.map.isMoving === "function" && e.map.isMoving()) continue;
+        if (e.map.getLayer(e.layerId)) {
+          e.map.setPaintProperty(e.layerId, "line-dasharray", dash);
+        }
+      } catch {}
+    }
+  }, 130);
+}
+
+function _ensureTrailFlowLayer(targetMap, sourceId, layerId, { beforeId = null, width = 2.2 } = {}) {
+  if (!targetMap) return;
+  if (!targetMap.getSource(sourceId)) {
+    targetMap.addSource(sourceId, {
+      type: "geojson",
+      data: { type: "FeatureCollection", features: [] },
+    });
+  }
+  if (!targetMap.getLayer(layerId)) {
+    const def = {
+      id: layerId,
+      type: "line",
+      source: sourceId,
+      layout: { "line-join": "round", "line-cap": "butt" },
+      paint: {
+        "line-color": "rgba(255, 255, 255, 0.72)",
+        "line-width": width,
+        "line-opacity": 0.85,
+        "line-dasharray": TRAIL_FLOW_ANTS_FRAMES[0],
+      },
+    };
+    if (beforeId && targetMap.getLayer(beforeId)) targetMap.addLayer(def, beforeId);
+    else targetMap.addLayer(def);
+  }
+}
+
+function _setTrailFlowFeature(key, targetMap, sourceId, layerId, geometry) {
+  if (!targetMap || !targetMap.getSource(sourceId)) {
+    _trailFlowState.entries.delete(key);
+    _syncTrailFlowTimer();
+    return;
+  }
+  const hasGeom = Boolean(
+    geometry &&
+    (geometry.type === "LineString" || geometry.type === "MultiLineString") &&
+    Array.isArray(geometry.coordinates) &&
+    geometry.coordinates.length
+  );
+  const features = hasGeom
+    ? [{ type: "Feature", geometry, properties: {} }]
+    : [];
+  try {
+    targetMap.getSource(sourceId).setData({ type: "FeatureCollection", features });
+  } catch {}
+  _trailFlowState.entries.set(key, { map: targetMap, sourceId, layerId, active: hasGeom });
+  _syncTrailFlowTimer();
+}
+
 // Coalesce rapid input events into one call per pause. Filter inputs
 // over uncapped lists used to re-render the full list per keystroke.
 function debounce120(fn) {
@@ -1501,6 +1601,8 @@ function initMap() {
         "line-opacity": 0.95,
       },
     });
+
+    _ensureTrailFlowLayer(map, "trail-selected-flow", "trail-selected-flow-layer", { width: 2.2 });
 
     map.addLayer({
       id: "trail-lines-labels",
@@ -3326,6 +3428,7 @@ function updateSelectedTrailStyle() {
     if (state.map.getLayer("trail-lines-labels")) {
       state.map.setPaintProperty("trail-lines-labels", "text-color", "#f8fafc");
     }
+    _setTrailFlowFeature("my-trails", state.map, "trail-selected-flow", "trail-selected-flow-layer", null);
     return;
   }
 
@@ -3376,6 +3479,16 @@ function updateSelectedTrailStyle() {
       "#bae6fd",
     ]);
   }
+  const selLineFeat = (_libraryGeoCache?.lines?.features || []).find(
+    (f) => Number(f.properties?.id) === Number(sid)
+  );
+  _setTrailFlowFeature(
+    "my-trails",
+    state.map,
+    "trail-selected-flow",
+    "trail-selected-flow-layer",
+    selLineFeat?.geometry || null
+  );
 }
 
 let selectedTrailCallout = null;
@@ -6018,6 +6131,16 @@ function renderExploreLayer() {
   if (exploreMap.getSource("explore-badges")) {
     exploreMap.getSource("explore-badges").setData({ type: "FeatureCollection", features: badgeFeatures });
   }
+  const focusedExpFeat = hasFocus
+    ? decorated.find((f) => f.properties.cache_key === exploreFocusedKey)
+    : null;
+  _setTrailFlowFeature(
+    "explore",
+    exploreMap,
+    "explore-selected-flow",
+    "explore-selected-flow-layer",
+    focusedExpFeat?.geometry || null
+  );
   _applyExploreHighlightPaint();
   renderExploreSidebarList(decorated);
 }
@@ -7626,6 +7749,8 @@ function ensureExploreMap() {
         "line-opacity": ["case", ["get", "_focused"], 1.0, ["get", "_dimmed"], 0.28, 0.95],
       },
     });
+
+    _ensureTrailFlowLayer(exploreMap, "explore-selected-flow", "explore-selected-flow-layer", { width: 2.4 });
 
     exploreMap.addSource("explore-scan-tiles", {
       type: "geojson",
@@ -17875,6 +18000,7 @@ function _ensureTripMap() {
         "line-opacity": 1,
       },
     });
+    _ensureTrailFlowLayer(tripsState.map, "trip-selected-flow", "trip-selected-flow-layer", { width: 2.4 });
 
     tripsState.map.addSource("trip-placeholders", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
     tripsState.map.addLayer({
@@ -18889,6 +19015,14 @@ function renderTripMap(fit = true) {
   if (tripsState.map.getLayer("trip-lines-selected")) {
     tripsState.map.setFilter("trip-lines-selected", selFilter);
   }
+  const selTripFeat = features.find((f) => Number(f.properties?.id) === Number(tripsState.selectedTrailId));
+  _setTrailFlowFeature(
+    "route-builder",
+    tripsState.map,
+    "trip-selected-flow",
+    "trip-selected-flow-layer",
+    selTripFeat?.geometry || null
+  );
 
   const endpointFeatures = [];
   (trip.trails || []).forEach((m, idx) => {

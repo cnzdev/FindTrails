@@ -543,6 +543,34 @@ def test_unnamed_trails_excluded_count_hit_and_glow_ui(monkeypatch, tmp_path) ->
     assert "UNNAMED_HINT_DISMISS_KEY" in js
 
 
+def test_selected_trail_directional_flow_ants_across_all_maps() -> None:
+    import json
+    import subprocess
+
+    js = (ROOT / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    for layer_id in (
+        "trail-selected-flow-layer",
+        "explore-selected-flow-layer",
+        "trip-selected-flow-layer",
+    ):
+        assert layer_id in js, layer_id
+    assert "prefersReducedMotion()" in js
+    assert "document.hidden" in js
+    assert "_droneFlightActive" in js
+
+    block = js.split("const TRAIL_FLOW_ANTS_FRAMES = ", 1)[1].split("];", 1)[0] + "]"
+    proc = subprocess.run(
+        ["node", "-e", f"const f = {block}; console.log(JSON.stringify(f.map(a => Number(a.reduce((s,v)=>s+v,0).toFixed(4)))));"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert proc.returncode == 0, proc.stderr
+    periods = json.loads(proc.stdout)
+    assert len(periods) == 10
+    assert all(abs(p - 4.0) < 1e-6 for p in periods)
+
+
 
 
 
