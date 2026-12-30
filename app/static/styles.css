@@ -1340,6 +1340,12 @@ input:focus, select:focus {
   cursor: pointer;
   font-weight: 500;
 }
+a.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
 
 .btn:hover:not(:disabled) {
   border-color: var(--muted);
