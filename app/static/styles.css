@@ -1888,6 +1888,10 @@ a.btn {
 }
 
 .filter-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
   background: var(--bg);
   border: 1px solid var(--border);
   color: var(--muted);
@@ -2498,7 +2502,6 @@ a.btn {
 .chip-ico {
   display: inline-flex;
   align-items: center;
-  margin-right: 4px;
 }
 
 .explore-row-bottom {
@@ -2908,7 +2911,6 @@ a.btn {
 .filter-chip.excluded::before {
   content: "✕";
   display: inline-block;
-  margin-right: 3px;
   font-weight: 700;
   color: #f87171;
   text-decoration: none;
