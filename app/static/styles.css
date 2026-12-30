@@ -3881,6 +3881,9 @@ body.drone-elev-open .drone-hud {
 }
 .nav-ctrl-floating {
   position: absolute !important;
+  right: auto !important;
+  bottom: auto !important;
+  width: max-content !important;
   margin: 0 !important;
   z-index: 18 !important;
   pointer-events: auto !important;

@@ -344,7 +344,8 @@ function addDraggableNavControl(targetMap, key, navOpts = { visualizePitch: true
   handle.setAttribute("aria-label", "Drag to move zoom and compass controls");
   group.insertBefore(handle, group.firstChild);
 
-  let pos = null; // null = default top-right slot; { left, top } = floating inside map container
+  let savedPos = null; // null = default top-right slot; { left, top } = user-chosen floating position
+  let renderedPos = null;
   const readSaved = () => {
     try {
       const raw = localStorage.getItem(storageKey);
@@ -363,19 +364,21 @@ function addDraggableNavControl(targetMap, key, navOpts = { visualizePitch: true
     } catch {}
   };
   const clampPos = (p) => {
-    const cw = container.clientWidth || 800;
-    const ch = container.clientHeight || 500;
+    const cw = container.clientWidth;
+    const ch = container.clientHeight;
+    if (cw < 60 || ch < 60) return null;
     const gw = group.offsetWidth || 32;
     const gh = group.offsetHeight || 110;
     return {
-      left: Math.max(8, Math.min(Math.max(8, cw - gw - 8), p.left)),
-      top: Math.max(8, Math.min(Math.max(8, ch - gh - 8), p.top)),
+      left: Math.round(Math.max(8, Math.min(Math.max(8, cw - gw - 8), p.left))),
+      top: Math.round(Math.max(8, Math.min(Math.max(8, ch - gh - 8), p.top))),
     };
   };
   const defaultParent = group.parentElement;
-  const applyPos = (p, { persist = false } = {}) => {
+  const applyPos = (p, { persist = false, updateSaved = true } = {}) => {
     if (!p) {
-      pos = null;
+      savedPos = null;
+      renderedPos = null;
       group.classList.remove("nav-ctrl-floating", "dragging");
       group.style.left = "";
       group.style.top = "";
@@ -385,19 +388,49 @@ function addDraggableNavControl(targetMap, key, navOpts = { visualizePitch: true
       if (persist) writeSaved(null);
       return;
     }
-    if (group.parentElement !== container) container.appendChild(group);
-    const clamped = clampPos(p);
-    pos = clamped;
+    if (updateSaved) savedPos = { left: Number(p.left), top: Number(p.top) };
+    // Add floating class BEFORE reparenting & measuring so offsetWidth is the control width, not 100% of container.
     group.classList.add("nav-ctrl-floating");
+    if (group.parentElement !== container) container.appendChild(group);
+    const clamped = clampPos(savedPos || p);
+    if (!clamped) {
+      // Container is hidden or not laid out yet; keep savedPos intact and retry on resize/load.
+      if (persist && savedPos) writeSaved(savedPos);
+      return;
+    }
+    renderedPos = clamped;
+    if (updateSaved) savedPos = clamped;
     group.style.left = `${clamped.left}px`;
     group.style.top = `${clamped.top}px`;
     if (persist) writeSaved(clamped);
   };
 
-  const saved = readSaved();
-  if (saved) applyPos(saved, { persist: false });
+  const initialSaved = readSaved();
+  if (initialSaved) {
+    savedPos = initialSaved;
+    applyPos(savedPos, { persist: false, updateSaved: false });
+  }
 
   let drag = null;
+  const onWindowPointerMove = (e) => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    if (!drag.moved && Math.hypot(dx, dy) < 3) return;
+    drag.moved = true;
+    applyPos({ left: drag.origLeft + dx, top: drag.origTop + dy }, { persist: false, updateSaved: true });
+  };
+  const endDrag = (e) => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const wasMoved = drag.moved;
+    drag = null;
+    window.removeEventListener("pointermove", onWindowPointerMove);
+    window.removeEventListener("pointerup", endDrag);
+    window.removeEventListener("pointercancel", endDrag);
+    group.classList.remove("dragging");
+    if (wasMoved && savedPos) writeSaved(savedPos);
+  };
+
   handle.addEventListener("mousedown", (e) => e.stopPropagation());
   handle.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
@@ -414,26 +447,10 @@ function addDraggableNavControl(targetMap, key, navOpts = { visualizePitch: true
       moved: false,
     };
     group.classList.add("dragging");
-    try { handle.setPointerCapture(e.pointerId); } catch {}
+    window.addEventListener("pointermove", onWindowPointerMove);
+    window.addEventListener("pointerup", endDrag);
+    window.addEventListener("pointercancel", endDrag);
   });
-  handle.addEventListener("pointermove", (e) => {
-    if (!drag || e.pointerId !== drag.pointerId) return;
-    const dx = e.clientX - drag.startX;
-    const dy = e.clientY - drag.startY;
-    if (!drag.moved && Math.hypot(dx, dy) < 3) return;
-    drag.moved = true;
-    applyPos({ left: drag.origLeft + dx, top: drag.origTop + dy }, { persist: false });
-  });
-  const endDrag = (e) => {
-    if (!drag || e.pointerId !== drag.pointerId) return;
-    const wasMoved = drag.moved;
-    drag = null;
-    group.classList.remove("dragging");
-    try { handle.releasePointerCapture(e.pointerId); } catch {}
-    if (wasMoved && pos) writeSaved(pos);
-  };
-  handle.addEventListener("pointerup", endDrag);
-  handle.addEventListener("pointercancel", endDrag);
   handle.addEventListener("dblclick", (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -448,17 +465,20 @@ function addDraggableNavControl(targetMap, key, navOpts = { visualizePitch: true
     const step = e.shiftKey ? 32 : 12;
     const cRect = container.getBoundingClientRect();
     const gRect = group.getBoundingClientRect();
-    const cur = pos || { left: gRect.left - cRect.left, top: gRect.top - cRect.top };
+    const cur = renderedPos || savedPos || { left: gRect.left - cRect.left, top: gRect.top - cRect.top };
     if (e.key === "ArrowLeft") { e.preventDefault(); applyPos({ left: cur.left - step, top: cur.top }, { persist: true }); }
     else if (e.key === "ArrowRight") { e.preventDefault(); applyPos({ left: cur.left + step, top: cur.top }, { persist: true }); }
     else if (e.key === "ArrowUp") { e.preventDefault(); applyPos({ left: cur.left, top: cur.top - step }, { persist: true }); }
     else if (e.key === "ArrowDown") { e.preventDefault(); applyPos({ left: cur.left, top: cur.top + step }, { persist: true }); }
   });
+  const reapplySaved = () => {
+    if (savedPos && !drag) applyPos(savedPos, { persist: false, updateSaved: false });
+  };
   if (typeof ResizeObserver !== "undefined") {
-    new ResizeObserver(() => {
-      if (pos) applyPos(pos, { persist: false });
-    }).observe(container);
+    new ResizeObserver(reapplySaved).observe(container);
   }
+  targetMap.on("load", reapplySaved);
+  targetMap.on("resize", reapplySaved);
   return ctrl;
 }
 
