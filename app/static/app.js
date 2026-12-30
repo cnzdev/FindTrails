@@ -3242,8 +3242,9 @@ async function _refreshLibraryInner({ seq, params, listOnly, zoomBucket, bbox })
     const tN = Number(summary.total_trails || 0);
     const cN = Number(summary.total_countries || 0);
     const sN = Number(summary.total_states || 0);
+    const cachedN = Number(summary.cached_discovered || 0);
     document.getElementById("header-stats").textContent =
-      `${tN} ${tN === 1 ? "trail" : "trails"} • ${cN} ${cN === 1 ? "country" : "countries"} • ${sN} ${sN === 1 ? "state" : "states"} • ${summary.total_distance_km} km / ${totalMi} mi`;
+      `${tN} ${tN === 1 ? "saved trail" : "saved trails"} • ${cachedN.toLocaleString()} ${cachedN === 1 ? "cached trail" : "cached trails"} • ${cN} ${cN === 1 ? "country" : "countries"} • ${sN} ${sN === 1 ? "state" : "states"} • ${summary.total_distance_km} km / ${totalMi} mi`;
     const cacheEl = document.getElementById("cache-count");
     if (cacheEl) cacheEl.textContent = summary.cached_discovered ?? 0;
 
