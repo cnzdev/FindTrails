@@ -7672,6 +7672,7 @@ async function runExploreScan(refresh = false) {
                     failedSet.add(evt.failed);
                   }
                   mergeChunkFeatures(evt.geojson?.features);
+                  if (evt.count > 0) scheduleRefreshCacheCountBadge();
                   updateStreamProgressUI();
                 } else if (evt.event === "done") {
                   if (evt.from_cache && evt.geojson?.features) {
@@ -7706,8 +7707,12 @@ async function runExploreScan(refresh = false) {
               renderExploreActiveTiles();
             }
           }
-          if (myToken !== exploreScanToken || signal.aborted) return;
+          if (myToken !== exploreScanToken || signal.aborted) {
+            scheduleRefreshCacheCountBadge();
+            return;
+          }
           doneCount++;
+          scheduleRefreshCacheCountBadge();
           if (doneCount === missingTiles.length) {
             exploreFeatures = [...mergedByKey.values()];
             renderExploreLayer();
@@ -14567,6 +14572,22 @@ function _renderHeaderStats(cachedCount) {
   const cachedN = Number(cachedCount || 0);
   hs.textContent =
     `${m.tN} ${m.tN === 1 ? "saved trail" : "saved trails"} • ${cachedN.toLocaleString()} ${cachedN === 1 ? "cached trail" : "cached trails"} • ${m.cN} ${m.cN === 1 ? "country" : "countries"} • ${m.sN} ${m.sN === 1 ? "state" : "states"} • ${m.totalKm} km / ${m.totalMi} mi`;
+}
+
+let _cacheCountRefreshTimer = null;
+let _cacheCountRefreshInFlight = false;
+function scheduleRefreshCacheCountBadge(delayMs = 500) {
+  if (_cacheCountRefreshTimer) return;
+  _cacheCountRefreshTimer = setTimeout(async () => {
+    _cacheCountRefreshTimer = null;
+    if (_cacheCountRefreshInFlight) return;
+    _cacheCountRefreshInFlight = true;
+    try {
+      await refreshCacheCountBadge();
+    } finally {
+      _cacheCountRefreshInFlight = false;
+    }
+  }, delayMs);
 }
 
 async function refreshCacheCountBadge() {
