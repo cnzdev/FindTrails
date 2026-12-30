@@ -3516,16 +3516,16 @@ function renderTrailList() {
   };
 
   el.innerHTML =
-    renderLibSection("trips", "My Routes", tripGroupAll, {
+    renderLibSection("trips", "Planned Routes", tripGroupAll, {
       emptyHint: "No saved Route Builder routes match the current filter",
     }) +
-    renderLibSection("pins", "My Pins", pinGroupAll, {
+    renderLibSection("pins", "Saved Pins", pinGroupAll, {
       emptyHint: "Right-click anywhere on a map to drop a saved pin",
       renderItem: (t) => _renderLibraryPinItemHtml(t, sortMode),
     }) +
-    renderLibSection("library", "My Trails", trailGroupAll, {
+    renderLibSection("library", "Saved Trails", trailGroupAll, {
       cap: LIB_LIST_CAP,
-      emptyHint: "No other My Trails tracks match the current filter",
+      emptyHint: "No other saved trails match the current filter",
     });
 
   _restoreFocusKey(el, _libFocusKey);
