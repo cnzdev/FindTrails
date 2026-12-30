@@ -2313,10 +2313,11 @@ function showTrailPopup(featureProps, lngLat) {
       <button class="btn btn-sm" data-action="open-send" data-id="${Number(props.id)}">Send to Device</button>
       <button class="btn btn-sm" type="button" data-action="open-share" data-id="${Number(props.id)}" aria-haspopup="menu" aria-expanded="false" title="Share this trail">Share</button>
       ${(() => {
-        const ptid = _plannedTripIdForTrail(props);
-        return ptid
-          ? `<button class="btn btn-sm" data-action="open-trip-builder" data-trip-id="${ptid}" data-id="${Number(props.id)}" title="Open and edit this route in Route Builder">Edit in Route Builder</button>`
-          : `<button class="btn btn-sm" data-action="open-editor" data-id="${Number(props.id)}">Edit GPX</button>`;
+        if (!_isLibraryTripTrail(props)) {
+          return `<button class="btn btn-sm" data-action="open-editor" data-id="${Number(props.id)}">Edit GPX</button>`;
+        }
+        const ptid = _plannedTripIdForTrail(props) || "";
+        return `<button class="btn btn-sm" data-action="open-trip-builder" data-trip-id="${ptid}" data-id="${Number(props.id)}" title="Open and edit this route in Route Builder">Edit in Route Builder</button>`;
       })()}
       <a class="btn btn-sm" href="${drivingDirectionsUrl(dirLat, dirLon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
       ${globeButtonHtml(props.name, props.state, props.activities)}
@@ -3382,10 +3383,18 @@ function _plannedTripIdForTrail(t) {
 }
 
 window.openPlannedRouteInBuilder = async function (tripId, fallbackTrailId = null) {
-  document.querySelector('.tab-btn[data-tab="trips"]')?.click();
-  if (Number.isFinite(Number(tripId)) && Number(tripId) > 0) {
+  let tid = Number(tripId);
+  if ((!Number.isFinite(tid) || tid <= 0) && Number.isFinite(Number(fallbackTrailId)) && Number(fallbackTrailId) > 0) {
     try {
-      await openTrip(Number(tripId), { preserveSelection: false, fitMap: true });
+      const full = await api(`/api/trails/${Number(fallbackTrailId)}`);
+      const m = String(full?.source_id || "").match(/^trip:(\d+)$/);
+      if (m) tid = Number(m[1]);
+    } catch {}
+  }
+  if (Number.isFinite(tid) && tid > 0) {
+    document.querySelector('.tab-btn[data-tab="trips"]')?.click();
+    try {
+      await openTrip(tid, { preserveSelection: false, fitMap: true });
       return;
     } catch {}
   }
@@ -3441,8 +3450,8 @@ function _renderLibraryTrailItemHtml(t, sortMode) {
       <a class="btn btn-sm ${isDevice ? "btn-purple" : ""}" href="/api/trails/${Number(t.id)}/download?fmt=${encodeURIComponent(fmt)}" style="text-decoration:none;" data-action="stop">↓ ${fmt.toUpperCase()}</a>
       <button class="btn btn-sm ${btnCls}" type="button" data-action="open-send" data-id="${Number(t.id)}">Send</button>
       <button class="btn btn-sm" type="button" data-action="open-share" data-id="${Number(t.id)}" aria-haspopup="menu" aria-expanded="false" title="Share this trail">Share</button>
-      ${plannedTripId
-        ? `<button class="btn btn-sm" type="button" title="Open and edit this route in Route Builder" data-action="open-trip-builder" data-trip-id="${plannedTripId}" data-id="${Number(t.id)}">Edit</button>`
+      ${_isLibraryTripTrail(t)
+        ? `<button class="btn btn-sm" type="button" title="Open and edit this route in Route Builder" data-action="open-trip-builder" data-trip-id="${plannedTripId || ""}" data-id="${Number(t.id)}">Edit</button>`
         : `<button class="btn btn-sm ${isDevice ? "btn-purple" : ""}" type="button" title="Edit GPX copy (2D/3D Topo & Satellite)" data-action="open-editor" data-id="${Number(t.id)}">Edit</button>`}
       <a class="btn btn-sm btn-ghost" href="${drivingDirectionsUrl(t.start_lat, t.start_lon)}" target="_blank" rel="noopener" title="Driving directions to trailhead in Google Maps" style="text-decoration:none;" data-action="stop">${STEERING_WHEEL_SVG}</a>
       ${globeButtonHtml(t.name, t.state, t.activities)}

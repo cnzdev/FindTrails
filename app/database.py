@@ -592,11 +592,11 @@ _TRAIL_COLUMNS = (
 _TRAIL_COLUMNS_GEOJSON = _TRAIL_COLUMNS + ", geojson"
 # API list payload: only fields the frontend list consumers read (audited
 # in app.js: rows/filters/drawer/send/trip-picker/snapshot). Dropped:
-# filename, file_path, source_id, source_url, sha256, end_lat/lon,
+# filename, file_path, source_url, sha256, end_lat/lon,
 # center_lat/lon, point_count -- full record stays available
 # at GET /api/trails/{id}; internal list_trails callers keep "full".
 _TRAIL_COLUMNS_LIST = (
-    "id, name, country, state, source, distance_km, elevation_gain_m, "
+    "id, name, country, state, source, source_id, distance_km, elevation_gain_m, "
     "elevation_loss_m, route_type, difficulty, activities, gpx_date, "
     "user_rating, notes, min_lat, max_lat, min_lon, max_lon, "
     "start_lat, start_lon, is_custom, created_at"
