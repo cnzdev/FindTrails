@@ -3847,6 +3847,37 @@ body.drone-elev-open .drone-hud {
   align-items: center;
   flex-shrink: 0;
 }
+
+/* Draggable +/-/compass NavigationControl stack */
+.nav-ctrl-drag-handle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 16px;
+  font-size: 11px;
+  line-height: 1;
+  color: #475569;
+  background: #f1f5f9;
+  border-bottom: 1px solid #cbd5e1;
+  border-radius: 4px 4px 0 0;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+.nav-ctrl-drag-handle:hover {
+  background: #e2e8f0;
+  color: #0f172a;
+}
+.nav-ctrl-floating {
+  position: absolute !important;
+  margin: 0 !important;
+  z-index: 18 !important;
+  pointer-events: auto !important;
+}
+.nav-ctrl-floating.dragging .nav-ctrl-drag-handle {
+  cursor: grabbing;
+  background: #cbd5e1;
+}
 .basemap-switcher-wrap .hybrid-blend-pill {
   position: absolute;
   top: calc(100% + 5px);

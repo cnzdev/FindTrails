@@ -324,6 +324,144 @@ function _setTrailFlowFeature(key, targetMap, sourceId, layerId, geometry) {
   _syncTrailFlowTimer();
 }
 
+/* Draggable +/-/compass NavigationControl with per-map localStorage persistence.
+   Drag the top grip bar to relocate anywhere inside the map; double-click the grip
+   to snap back to the default top-right corner. */
+function addDraggableNavControl(targetMap, key, navOpts = { visualizePitch: true }) {
+  const ctrl = new maplibregl.NavigationControl(navOpts);
+  targetMap.addControl(ctrl, "top-right");
+  const container = targetMap.getContainer();
+  const group = ctrl._container || container.querySelector(".maplibregl-ctrl-top-right .maplibregl-ctrl-group");
+  if (!group || group.querySelector(".nav-ctrl-drag-handle")) return ctrl;
+
+  const storageKey = `findtrails.navCtrlPos.${key}`;
+  const handle = document.createElement("div");
+  handle.className = "nav-ctrl-drag-handle";
+  handle.textContent = "⠿";
+  handle.title = "Drag to move zoom & compass controls (double-click to reset)";
+  handle.setAttribute("role", "button");
+  handle.setAttribute("tabindex", "0");
+  handle.setAttribute("aria-label", "Drag to move zoom and compass controls");
+  group.insertBefore(handle, group.firstChild);
+
+  let pos = null; // null = default top-right slot; { left, top } = floating inside map container
+  const readSaved = () => {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (Number.isFinite(Number(parsed?.left)) && Number.isFinite(Number(parsed?.top))) {
+        return { left: Number(parsed.left), top: Number(parsed.top) };
+      }
+    } catch {}
+    return null;
+  };
+  const writeSaved = (p) => {
+    try {
+      if (p) localStorage.setItem(storageKey, JSON.stringify({ left: Math.round(p.left), top: Math.round(p.top) }));
+      else localStorage.removeItem(storageKey);
+    } catch {}
+  };
+  const clampPos = (p) => {
+    const cw = container.clientWidth || 800;
+    const ch = container.clientHeight || 500;
+    const gw = group.offsetWidth || 32;
+    const gh = group.offsetHeight || 110;
+    return {
+      left: Math.max(8, Math.min(Math.max(8, cw - gw - 8), p.left)),
+      top: Math.max(8, Math.min(Math.max(8, ch - gh - 8), p.top)),
+    };
+  };
+  const defaultParent = group.parentElement;
+  const applyPos = (p, { persist = false } = {}) => {
+    if (!p) {
+      pos = null;
+      group.classList.remove("nav-ctrl-floating", "dragging");
+      group.style.left = "";
+      group.style.top = "";
+      if (defaultParent && group.parentElement !== defaultParent) {
+        defaultParent.insertBefore(group, defaultParent.firstChild);
+      }
+      if (persist) writeSaved(null);
+      return;
+    }
+    if (group.parentElement !== container) container.appendChild(group);
+    const clamped = clampPos(p);
+    pos = clamped;
+    group.classList.add("nav-ctrl-floating");
+    group.style.left = `${clamped.left}px`;
+    group.style.top = `${clamped.top}px`;
+    if (persist) writeSaved(clamped);
+  };
+
+  const saved = readSaved();
+  if (saved) applyPos(saved, { persist: false });
+
+  let drag = null;
+  handle.addEventListener("mousedown", (e) => e.stopPropagation());
+  handle.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const cRect = container.getBoundingClientRect();
+    const gRect = group.getBoundingClientRect();
+    drag = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      origLeft: gRect.left - cRect.left,
+      origTop: gRect.top - cRect.top,
+      moved: false,
+    };
+    group.classList.add("dragging");
+    try { handle.setPointerCapture(e.pointerId); } catch {}
+  });
+  handle.addEventListener("pointermove", (e) => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    if (!drag.moved && Math.hypot(dx, dy) < 3) return;
+    drag.moved = true;
+    applyPos({ left: drag.origLeft + dx, top: drag.origTop + dy }, { persist: false });
+  });
+  const endDrag = (e) => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const wasMoved = drag.moved;
+    drag = null;
+    group.classList.remove("dragging");
+    try { handle.releasePointerCapture(e.pointerId); } catch {}
+    if (wasMoved && pos) writeSaved(pos);
+  };
+  handle.addEventListener("pointerup", endDrag);
+  handle.addEventListener("pointercancel", endDrag);
+  handle.addEventListener("dblclick", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    applyPos(null, { persist: true });
+  });
+  handle.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" || e.key === "Home") {
+      e.preventDefault();
+      applyPos(null, { persist: true });
+      return;
+    }
+    const step = e.shiftKey ? 32 : 12;
+    const cRect = container.getBoundingClientRect();
+    const gRect = group.getBoundingClientRect();
+    const cur = pos || { left: gRect.left - cRect.left, top: gRect.top - cRect.top };
+    if (e.key === "ArrowLeft") { e.preventDefault(); applyPos({ left: cur.left - step, top: cur.top }, { persist: true }); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); applyPos({ left: cur.left + step, top: cur.top }, { persist: true }); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); applyPos({ left: cur.left, top: cur.top - step }, { persist: true }); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); applyPos({ left: cur.left, top: cur.top + step }, { persist: true }); }
+  });
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(() => {
+      if (pos) applyPos(pos, { persist: false });
+    }).observe(container);
+  }
+  return ctrl;
+}
+
 // Coalesce rapid input events into one call per pause. Filter inputs
 // over uncapped lists used to re-render the full list per keystroke.
 function debounce120(fn) {
@@ -1496,7 +1634,7 @@ function initMap() {
     attributionControl: true,
   });
 
-  map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
+  addDraggableNavControl(map, "map", { visualizePitch: true });
   tuneMapScrollZoom(map);
 
   map.on("load", () => {
@@ -4810,7 +4948,7 @@ function ensureDiscoverMap() {
     center: [-111.48, 33.46],
     zoom: 9,
   });
-  discoverMap.addControl(new maplibregl.NavigationControl(), "top-right");
+  addDraggableNavControl(discoverMap, "discover", {});
   tuneMapScrollZoom(discoverMap);
   discoverMap.on("load", () => {
     discoverMapLoaded = true;
@@ -7549,7 +7687,7 @@ function ensureExploreMap() {
     });
   }
 
-  exploreMap.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
+  addDraggableNavControl(exploreMap, "explore", { visualizePitch: true });
   tuneMapScrollZoom(exploreMap);
 
   exploreMap.on("load", () => {
@@ -9920,7 +10058,7 @@ function ensurePreviewMap() {
     center: [-111.48, 33.46],
     zoom: 11,
   });
-  previewMap.addControl(new maplibregl.NavigationControl(), "top-right");
+  addDraggableNavControl(previewMap, "preview", {});
   tuneMapScrollZoom(previewMap);
   previewMap.on("load", () => {
     previewMapLoaded = true;
@@ -12144,7 +12282,7 @@ function ensureEditorMap() {
   });
   if (editorMap.dragRotate) editorMap.dragRotate.disable(); // right-drag pans instead
   editorMap.getCanvas().addEventListener("contextmenu", (e) => e.preventDefault());
-  editorMap.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
+  addDraggableNavControl(editorMap, "editor", { visualizePitch: true });
   tuneMapScrollZoom(editorMap);
 
   editorMap.on("load", () => {
@@ -17861,7 +17999,7 @@ function _ensureTripMap() {
     zoom: 3,
     maxPitch: 78,
   });
-  tripsState.map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "top-right");
+  addDraggableNavControl(tripsState.map, "trip", { visualizePitch: true });
   tripsState.map.addControl(new maplibregl.ScaleControl({ unit: "imperial" }), "bottom-right");
   tripsState.map.addControl(new maplibregl.FullscreenControl(), "top-right");
   tuneMapScrollZoom(tripsState.map);
