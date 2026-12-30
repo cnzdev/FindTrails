@@ -1069,12 +1069,13 @@ input:focus, select:focus {
 }
 
 .device-btn-primary {
-  border-color: rgba(34, 197, 94, 0.55);
+  border-color: rgba(0, 124, 195, 0.75);
+  background: rgba(0, 124, 195, 0.08);
 }
 
 .device-btn-primary:hover {
-  border-color: var(--accent);
-  background: rgba(34, 197, 94, 0.12);
+  border-color: #0095da;
+  background: rgba(0, 124, 195, 0.16);
 }
 
 .map-wrap {
