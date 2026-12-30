@@ -5908,10 +5908,15 @@ if (_exploreListFilterEl) {
   });
 }
 
+function _isExploreFeatureInLibrary(p) {
+  return Boolean(p && (p.already_downloaded || p.library_id != null || p.source === "library"));
+}
+
 const _btnExpCheckAll = document.getElementById("btn-explore-check-all");
 if (_btnExpCheckAll) {
   _btnExpCheckAll.addEventListener("click", () => {
     for (const f of getVisibleExploreFeatures()) {
+      if (_isExploreFeatureInLibrary(f.properties)) continue;
       exploreCheckedKeys.add(f.properties.cache_key);
     }
     renderExploreLayer();
@@ -6206,10 +6211,14 @@ function _exploreTrailRowHtml(f, tripNames = [], { allowDelete = false } = {}) {
   const deleteBtnHtml = allowDelete
     ? `<button class="btn btn-sm btn-ghost ${lockedByTrip ? "btn-icon-trash-locked" : "btn-danger-ghost"} explore-row-del-btn btn-icon-trash" type="button" ${lockedByTrip ? "disabled" : ""} title="${escapeHtml(deleteTitle)}" aria-label="${escapeHtml(lockedByTrip ? `Cannot delete ${p.name || "trail"} while used in trip ${tripNames.join(", ")}` : `Delete ${p.name || "trail"}`)}" data-action="delete-explore-trail" data-id="${libIdAttr}" data-key="${safeKey}">${TRASH_ICON_SVG}</button>`
     : "";
+  const inLibrary = allowDelete || _isExploreFeatureInLibrary(p);
+  const checkHtml = inLibrary
+    ? ""
+    : `<input type="checkbox" class="explore-row-check" ${isChk ? "checked" : ""} data-action="toggle-explore-check" data-key="${safeKey}" title="Check to save to My Trails" aria-label="Select ${escapeHtml(p.name)} to save to My Trails" />`;
   return `
     <div class="explore-trail-row ${isFoc ? "focused" : ""}" data-explore-key="${safeKey}" style="border-left-color:${col};" data-action="focus-explore" data-key="${safeKey}" tabindex="0" role="button" aria-label="${escapeHtml(p.name)} — focus on map" aria-pressed="${isFoc}">
       <div class="explore-row-top">
-        <input type="checkbox" class="explore-row-check" ${isChk ? "checked" : ""} data-action="toggle-explore-check" data-key="${safeKey}" title="Check to save to My Trails" aria-label="Select ${escapeHtml(p.name)} to save to My Trails" />
+        ${checkHtml}
         <span class="explore-num-pill" style="background:${col};color:${pillTextColor(col)};">#${p._num}</span>
         <span class="explore-row-name" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</span>
         ${typeIcons}
