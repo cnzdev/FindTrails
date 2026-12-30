@@ -1448,7 +1448,12 @@ def list_gpx_health_issues(include_dismissed: bool = False) -> list[dict[str, An
         out: list[dict[str, Any]] = []
         for r in rows:
             item = dict(r)
-            item["issues"] = json.loads(item.pop("issues_json") or "[]")
+            issues = json.loads(item.pop("issues_json") or "[]")
+            if str(item.get("source") or "").strip().lower() == "connector":
+                issues = [i for i in issues if i.get("code") != "zero_distance"]
+                if not issues:
+                    continue
+            item["issues"] = issues
             item["auto_fixable"] = bool(item["auto_fixable"])
             item["dismissed"] = bool(item["dismissed"])
             out.append(item)

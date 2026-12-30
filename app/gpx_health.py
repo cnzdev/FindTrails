@@ -38,7 +38,9 @@ def _is_valid_coord(lat: float | None, lon: float | None) -> bool:
     return True
 
 
-def inspect_gpx_file(file_path: Path) -> tuple[str, list[dict[str, Any]], bool]:
+def inspect_gpx_file(
+    file_path: Path, *, source: str = ""
+) -> tuple[str, list[dict[str, Any]], bool]:
     """
     Inspect a single GPX file for structural, coordinate, spike, and timestamp issues.
     Returns (status: 'ok'|'warning'|'error', issues: [...], auto_fixable: bool).
@@ -127,7 +129,7 @@ def inspect_gpx_file(file_path: Path) -> tuple[str, list[dict[str, Any]], bool]:
                 "fixable": False,
             }
         )
-    elif total_dist_m < 20.0:
+    elif total_dist_m < 20.0 and str(source or "").strip().lower() != "connector":
         issues.append(
             {
                 "code": "zero_distance",
@@ -498,7 +500,9 @@ class GpxHealthChecker:
                     # rewrite a user's file silently; fixable warnings surface
                     # in Needs Attention and the user clicks Auto-Fix (which
                     # validates first and keeps a .bak of the original).
-                    status, issues, fixable = inspect_gpx_file(fp)
+                    status, issues, fixable = inspect_gpx_file(
+                        fp, source=str(t.get("source") or "")
+                    )
                     upsert_gpx_health(
                         int(t["id"]),
                         db_sha,

@@ -63,3 +63,20 @@ def test_null_island_point_flagged(tmp_path):
     status, issues, _fixable = inspect_gpx_file(path)
     assert status == "warning"
     assert "invalid_coords" in [i["code"] for i in issues]
+
+
+def test_zero_length_connector_exempt_from_zero_distance(tmp_path):
+    path = _write(
+        tmp_path,
+        "direct_junction_connector.gpx",
+        _gpx([(33.5118, -111.9449, 425), (33.5118, -111.9449, 425)]),
+    )
+    # Regular trails still flag zero_distance
+    status_reg, issues_reg, _ = inspect_gpx_file(path, source="osm_park")
+    assert status_reg == "error"
+    assert "zero_distance" in [i["code"] for i in issues_reg]
+
+    # Saved direct-junction connectors are exempt from zero_distance
+    status_conn, issues_conn, _ = inspect_gpx_file(path, source="connector")
+    assert status_conn == "ok"
+    assert issues_conn == []
