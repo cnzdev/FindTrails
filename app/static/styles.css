@@ -314,6 +314,10 @@ body {
   background: rgba(30, 41, 52, 0.6);
   border-bottom: 1px solid rgba(42, 54, 66, 0.7);
 }
+.sync-subwindow .sync-subwindow-header {
+  border-bottom: none;
+}
+
 .sort-subwindow .sort-subwindow-row {
   border-bottom: none;
   padding: 6px 10px;
