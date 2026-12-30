@@ -569,6 +569,10 @@ def test_selected_trail_directional_flow_ants_across_all_maps() -> None:
     periods = json.loads(proc.stdout)
     assert len(periods) == 10
     assert all(abs(p - 4.0) < 1e-6 for p in periods)
+    # 3D Globe / Flat Map toggle auto-hides when zoomed in or 3D Terrain is active
+    assert "const GLOBE_TOGGLE_MAX_ZOOM = 7.5;" in js
+    assert '_syncProjectionToggleVisibility("btn-projection"' in js
+    assert '_syncProjectionToggleVisibility("btn-explore-projection"' in js
 
 
 

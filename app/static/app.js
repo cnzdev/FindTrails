@@ -1861,8 +1861,10 @@ function initMap() {
       map.on("mouseleave", layer, () => (map.getCanvas().style.cursor = ""));
     });
 
+    map.on("zoom", () => _syncProjectionToggleVisibility("btn-projection", map, state.isTerrain3D));
     map.on("moveend", () => {
       if (map._droneFlightActive) return;
+      _syncProjectionToggleVisibility("btn-projection", map, state.isTerrain3D);
       if (_libraryGeoCache && _libraryGeoNeedsFetch(_libraryGeoCache.fingerprint)) {
         refreshLibrary({ coalesce: true });
       }
@@ -2224,6 +2226,17 @@ document.querySelectorAll("#basemap-switcher .map-btn").forEach((btn) => {
   });
 });
 
+const GLOBE_TOGGLE_MAX_ZOOM = 7.5;
+
+function _syncProjectionToggleVisibility(btnId, targetMap, isTerrain = false) {
+  const btn = document.getElementById(btnId);
+  if (!btn || !targetMap) return;
+  let z = 0;
+  try { z = Number(targetMap.getZoom()); } catch {}
+  const hide = Boolean(isTerrain) || (Number.isFinite(z) && z >= GLOBE_TOGGLE_MAX_ZOOM);
+  btn.classList.toggle("hidden", hide);
+}
+
 // 3D Globe / Flat toggle
 document.getElementById("btn-projection").addEventListener("click", (e) => {
   state.isGlobe = !state.isGlobe;
@@ -2552,6 +2565,7 @@ function enable3DTerrainSafely(map, demSourceId, isTerrainActive, opts = {}) {
 document.getElementById("btn-terrain").addEventListener("click", (e) => {
   state.isTerrain3D = !state.isTerrain3D;
   e.target.classList.toggle("active", state.isTerrain3D);
+  _syncProjectionToggleVisibility("btn-projection", state.map, state.isTerrain3D);
   const hint = document.getElementById("map-hint");
   const helpCard = document.getElementById("terrain-help-card");
   if (state.map && state.mapLoaded) {
@@ -7547,6 +7561,7 @@ function ensureExploreMap() {
         : exploreMap.getZoom() < 7;
     const projBtn = document.getElementById("btn-explore-projection");
     if (projBtn) projBtn.textContent = exploreIsGlobe ? "3D Globe" : "Flat Map";
+    _syncProjectionToggleVisibility("btn-explore-projection", exploreMap, exploreIsTerrain);
     try {
       exploreMap.setProjection({ type: exploreIsGlobe ? "globe" : "mercator" });
     } catch {}
@@ -8020,8 +8035,10 @@ function ensureExploreMap() {
       }
     });
 
+    exploreMap.on("zoom", () => _syncProjectionToggleVisibility("btn-explore-projection", exploreMap, exploreIsTerrain));
     exploreMap.on("moveend", () => {
       if (exploreMap._droneFlightActive) return;
+      _syncProjectionToggleVisibility("btn-explore-projection", exploreMap, exploreIsTerrain);
       updateExploreScanButton();
       if (exploreSuppressNextAutoScan) {
         exploreSuppressNextAutoScan = false;
@@ -8276,6 +8293,7 @@ document.getElementById("btn-explore-projection").addEventListener("click", (e) 
 document.getElementById("btn-explore-terrain").addEventListener("click", (e) => {
   exploreIsTerrain = !exploreIsTerrain;
   e.target.classList.toggle("active", exploreIsTerrain);
+  _syncProjectionToggleVisibility("btn-explore-projection", exploreMap, exploreIsTerrain);
   if (exploreMap && exploreMapLoaded) {
     if (exploreIsTerrain) {
       // MapLibre GL v5 3D terrain draping can render black if setProjection + setTerrain
