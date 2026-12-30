@@ -3384,7 +3384,7 @@ function _renderLibraryTrailItemHtml(t, sortMode) {
   const isDevice = String(t.source || "").startsWith("device");
   const isCustom = _isCustomTrail(t);
   const showAddedDate = (sortMode === "added_desc" || sortMode === "added_asc") && t.created_at;
-  const btnCls = isDevice ? "btn-purple" : "btn-primary";
+  const btnCls = isDevice ? "btn-purple" : "";
   const fmt = preferredExportFmt();
   const tripNames = (typeof tripsState !== "undefined" && tripsState.memberships?.[String(t.id)]) || [];
   const typeIcons = activityIconsHtml(t.activities, `${t.name || ""} ${t.notes || ""}`);
@@ -3446,7 +3446,7 @@ function _renderLibraryPinItemHtml(t, sortMode) {
     </div>
     <div class="trail-item-actions">
       <a class="btn btn-sm" href="/api/trails/${Number(t.id)}/download?fmt=${encodeURIComponent(fmt)}" style="text-decoration:none;" data-action="stop">↓ ${fmt.toUpperCase()}</a>
-      <button class="btn btn-sm btn-primary" type="button" data-action="edit-pin" data-id="${Number(t.id)}" title="Edit pin name, notes, or coordinates">Edit / Move</button>
+      <button class="btn btn-sm" type="button" data-action="edit-pin" data-id="${Number(t.id)}" title="Edit pin name, notes, or coordinates">Edit / Move</button>
       <a class="btn btn-sm btn-ghost" href="${drivingDirectionsUrl(t.start_lat, t.start_lon)}" target="_blank" rel="noopener" title="Driving directions to pin in Google Maps" style="text-decoration:none;" data-action="stop">${STEERING_WHEEL_SVG}</a>
       ${globeButtonHtml(t.name, t.state, t.activities)}
       <button class="btn btn-sm btn-ghost ${tripNames.length ? "btn-icon-trash-locked" : "btn-danger-ghost"} btn-icon-trash" type="button" ${tripNames.length ? "disabled" : ""} title="${escapeHtml(tripNames.length ? `Used in route: ${tripNames.join(", ")} — delete that route in Route Builder first to delete this pin` : "Delete pin from library")}" aria-label="${escapeHtml(tripNames.length ? `Cannot delete ${t.name} while used in route ${tripNames.join(", ")}` : `Delete ${t.name}`)}" data-action="open-delete" data-id="${Number(t.id)}">${TRASH_ICON_SVG}</button>
