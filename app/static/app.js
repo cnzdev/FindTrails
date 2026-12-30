@@ -12156,9 +12156,102 @@ function _updateEditorSnapAndPreview(lngLat) {
   }
 }
 
+let editorIsBoxZoom = false;
+
+function setEditorBoxZoomMode(enabled) {
+  editorIsBoxZoom = Boolean(enabled);
+  _applyEditorDragPan();
+  if (editorIsBoxZoom) {
+    toast("Drag a box on the editor map to zoom in (Esc to cancel).", "ok");
+  }
+}
+
+function attachEditorBoxZoom(targetMap) {
+  if (!targetMap) return;
+  const container = targetMap.getContainer();
+  let start = null;
+  let rectEl = null;
+
+  const cleanup = () => {
+    if (rectEl) {
+      rectEl.remove();
+      rectEl = null;
+    }
+    start = null;
+  };
+
+  container.addEventListener("mousedown", (e) => {
+    if (!editorIsBoxZoom || e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const r = container.getBoundingClientRect();
+    start = { x: e.clientX - r.left, y: e.clientY - r.top };
+    cleanup();
+    start = { x: e.clientX - r.left, y: e.clientY - r.top };
+    rectEl = document.createElement("div");
+    rectEl.className = "box-zoom-rect";
+    rectEl.style.left = `${start.x}px`;
+    rectEl.style.top = `${start.y}px`;
+    rectEl.style.width = "0px";
+    rectEl.style.height = "0px";
+    container.appendChild(rectEl);
+  });
+
+  window.addEventListener("mousemove", (e) => {
+    if (!start || !rectEl) return;
+    const r = container.getBoundingClientRect();
+    const curX = Math.max(0, Math.min(r.width, e.clientX - r.left));
+    const curY = Math.max(0, Math.min(r.height, e.clientY - r.top));
+    rectEl.style.left = `${Math.min(start.x, curX)}px`;
+    rectEl.style.top = `${Math.min(start.y, curY)}px`;
+    rectEl.style.width = `${Math.abs(curX - start.x)}px`;
+    rectEl.style.height = `${Math.abs(curY - start.y)}px`;
+  });
+
+  window.addEventListener("mouseup", (e) => {
+    if (!start || !rectEl) return;
+    const r = container.getBoundingClientRect();
+    const endX = Math.max(0, Math.min(r.width, e.clientX - r.left));
+    const endY = Math.max(0, Math.min(r.height, e.clientY - r.top));
+    const dx = Math.abs(endX - start.x);
+    const dy = Math.abs(endY - start.y);
+    const p1 = [Math.min(start.x, endX), Math.min(start.y, endY)];
+    const p2 = [Math.max(start.x, endX), Math.max(start.y, endY)];
+    cleanup();
+    _editorSuppressMapClickUntil = Date.now() + 250;
+    if (dx > 12 && dy > 12) {
+      const nw = targetMap.unproject(p1);
+      const se = targetMap.unproject(p2);
+      if (nw && se) {
+        targetMap.fitBounds(
+          [
+            [Math.min(nw.lng, se.lng), Math.min(nw.lat, se.lat)],
+            [Math.max(nw.lng, se.lng), Math.max(nw.lat, se.lat)],
+          ],
+          { padding: 24, duration: motionDuration(500) }
+        );
+      }
+    }
+    setEditorBoxZoomMode(false);
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && editorIsBoxZoom) {
+      e.stopImmediatePropagation();
+      cleanup();
+      setEditorBoxZoomMode(false);
+    }
+  }, true);
+}
+
 function _applyEditorDragPan() {
-  // Hold-space pans in every mode; otherwise shift/add-seg own the left drag.
+  // Hold-space pans in every mode; otherwise shift/add-seg/box-zoom own the left drag.
   if (!editorMap) return;
+  if (editorIsBoxZoom) {
+    editorMap.dragPan.disable();
+    editorMap.getCanvas().style.cursor = "crosshair";
+    return;
+  }
   if (editorSpaceHeld) {
     editorMap.dragPan.enable();
     editorMap.getCanvas().style.cursor = "grab";
@@ -12294,7 +12387,8 @@ function ensureEditorMap() {
     zoom: 12,
   });
   if (editorMap.dragRotate) editorMap.dragRotate.disable(); // right-drag pans instead
-  editorMap.getCanvas().addEventListener("contextmenu", (e) => e.preventDefault());
+  attachEditorBoxZoom(editorMap);
+  attachMapContextMenu(editorMap, "editor");
   addDraggableNavControl(editorMap, "editor", { visualizePitch: true });
   tuneMapScrollZoom(editorMap);
 
@@ -12460,7 +12554,7 @@ function ensureEditorMap() {
     });
 
     editorMap.on("click", (e) => {
-      if (Date.now() < _editorSuppressMapClickUntil) return;
+      if (editorIsBoxZoom || Date.now() < _editorSuppressMapClickUntil) return;
       editorLastClickLngLat = { lat: e.lngLat.lat, lon: e.lngLat.lng };
       if (editorSpaceHeld) return; // that click was a pan
       if (editorCenterCut && editorCenterCut.active) {
@@ -12516,7 +12610,7 @@ function ensureEditorMap() {
         editorMap.getCanvas().style.cursor = "grabbing";
         return;
       }
-      if (e.originalEvent.button !== 0 || editorSpaceHeld) return;
+      if (e.originalEvent.button !== 0 || editorSpaceHeld || editorIsBoxZoom) return;
       if (editorTrimClickTarget || editorSplitArmed || (editorCenterCut && editorCenterCut.active)) return; // click handler consumes it
       if (editorMode === "add-seg") {
         editorFreehandDrawing = true;
@@ -16080,9 +16174,16 @@ function attachMapContextMenu(targetMap, mode) {
 
     const menu = document.getElementById("map-context-menu");
     if (!menu) return;
+    const isEditor = mode === "editor";
     menu.querySelector('[data-act="box-zoom"]')?.classList.toggle("hidden", mode === "trip");
+    for (const act of ["explore-here", "drop-pin", "plan-here", "plan-existing"]) {
+      menu.querySelector(`[data-act="${act}"]`)?.classList.toggle("hidden", isEditor);
+    }
     const resetBtn = menu.querySelector('[data-act="reset-view"]');
-    if (resetBtn) resetBtn.textContent = mode === "trip" ? "⛶ Fit Whole Plan" : "🌐 Reset View (Globe)";
+    if (resetBtn) {
+      resetBtn.textContent =
+        mode === "trip" ? "⛶ Fit Whole Plan" : isEditor ? "⛶ Fit Whole Trail" : "🌐 Reset View (Globe)";
+    }
     menu.classList.remove("hidden");
     const mw = menu.offsetWidth || 190;
     const mh = menu.offsetHeight || 170;
@@ -16107,15 +16208,21 @@ document.getElementById("map-context-menu").addEventListener("click", async (e) 
   } else if (act === "zoom-out") {
     m.easeTo({ center: lngLat, zoom: Math.max(1.5, m.getZoom() - 1.5), duration: motionDuration(320) });
   } else if (act === "box-zoom") {
-    const bzBtn = document.getElementById(
-      mode === "trip" ? "btn-trip-box-zoom" : mode === "explore" ? "btn-explore-box-zoom" : "btn-box-zoom"
-    );
-    if (bzBtn) bzBtn.click();
+    if (mode === "editor") {
+      setEditorBoxZoomMode(true);
+    } else {
+      const bzBtn = document.getElementById(
+        mode === "trip" ? "btn-trip-box-zoom" : mode === "explore" ? "btn-explore-box-zoom" : "btn-box-zoom"
+      );
+      if (bzBtn) bzBtn.click();
+    }
   } else if (act === "toggle-terrain") {
     document.getElementById("btn-trip-terrain")?.click();
   } else if (act === "reset-view") {
     if (mode === "trip") {
       renderTripMap(true);
+    } else if (mode === "editor") {
+      fitEditorBounds();
     } else if (mode === "explore") {
       if (exploreIsTerrain) {
         exploreIsTerrain = false;
