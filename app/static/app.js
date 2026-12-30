@@ -1950,7 +1950,7 @@ function initMap() {
         .setHTML(
           `
           <div class="popup-title" style="font-size:13px;margin-bottom:2px;">${escapeHtml(p.name)}</div>
-          <div class="popup-loc" style="margin-bottom:4px;">${escapeHtml(p.country)} / ${escapeHtml(p.state)} • ${escapeHtml(rt)}${p.gpx_date ? ` • 📅 ${escapeHtml(p.gpx_date)}` : ""}</div>
+          <div class="popup-loc" style="margin-bottom:4px;">${escapeHtml(p.country)} / ${escapeHtml(p.state)} • ${escapeHtml(rt)}${p.gpx_date ? ` (GPX date: ${escapeHtml(p.gpx_date)})` : ""}</div>
           <div class="popup-stats" style="margin-bottom:2px;">
             <b>${fmtDistWithType(p.distance_km, rt)}</b><br/>
             Elev Gain: <b>${elev}</b>
@@ -2304,7 +2304,7 @@ function showTrailPopup(featureProps, lngLat) {
       Distance: <b>${fmtDistWithType(props.distance_km, rt)}</b><br/>
       Elev Gain: <b>${props.elevation_gain_m > 0 ? "↗ " + fmtElev(props.elevation_gain_m) : "—"}</b><br/>
       ${popupDiffHtml ? `Difficulty: ${popupDiffHtml}<br/>` : ""}
-      Source: ${escapeHtml(props.source)}${props.gpx_date ? ` • 📅 ${escapeHtml(props.gpx_date)}` : ""}
+      Source: ${escapeHtml(props.source)}${props.gpx_date ? ` (GPX date: ${escapeHtml(props.gpx_date)})` : ""}
     </div>
     <div class="popup-actions">
       <button class="btn btn-sm btn-primary" data-action="zoom-trail" data-id="${Number(props.id)}">Zoom Route</button>
@@ -3407,8 +3407,8 @@ function _renderLibraryTrailItemHtml(t, sortMode) {
       ${tripNames.length ? `<span class="mini-tag trip-badge" title="Used in trip: ${escapeHtml(tripNames.join(", "))}">🧳 Used in: ${escapeHtml(tripNames.join(", "))}</span>` : ""}
       <span>${distLabel}</span>
       <span class="muted">${elevLabel}</span>
-      ${showAddedDate ? `<span class="muted" title="Added to library: ${escapeHtml(t.created_at)}">📥 ${escapeHtml(_fmtAddedDateShort(t.created_at))}</span>` : ""}
-      ${t.gpx_date ? `<span class="muted" title="Original GPX date">📅 ${escapeHtml(t.gpx_date)}</span>` : ""}
+      ${showAddedDate ? `<span class="muted" title="Added to library: ${escapeHtml(t.created_at)}">(Date Added: ${escapeHtml(_fmtAddedDateShort(t.created_at))})</span>` : ""}
+      ${t.gpx_date ? `<span class="muted" title="Original GPX date">(GPX date: ${escapeHtml(t.gpx_date)})</span>` : ""}
     </div>
     <div class="trail-item-actions">
       <a class="btn btn-sm ${isDevice ? "btn-purple" : ""}" href="/api/trails/${Number(t.id)}/download?fmt=${encodeURIComponent(fmt)}" style="text-decoration:none;" data-action="stop">↓ ${fmt.toUpperCase()}</a>
@@ -3442,7 +3442,7 @@ function _renderLibraryPinItemHtml(t, sortMode) {
       <span class="mini-tag pin-badge">📍 Pin</span>
       ${tripNames.length ? `<span class="mini-tag trip-badge" title="Used in trip: ${escapeHtml(tripNames.join(", "))}">🧳 Used in: ${escapeHtml(tripNames.join(", "))}</span>` : ""}
       ${t.notes ? `<span class="muted small">${escapeHtml(t.notes.slice(0, 70))}${t.notes.length > 70 ? "…" : ""}</span>` : ""}
-      ${showAddedDate ? `<span class="muted" title="Added to library: ${escapeHtml(t.created_at)}">📥 ${escapeHtml(_fmtAddedDateShort(t.created_at))}</span>` : ""}
+      ${showAddedDate ? `<span class="muted" title="Added to library: ${escapeHtml(t.created_at)}">(Date Added: ${escapeHtml(_fmtAddedDateShort(t.created_at))})</span>` : ""}
     </div>
     <div class="trail-item-actions">
       <a class="btn btn-sm" href="/api/trails/${Number(t.id)}/download?fmt=${encodeURIComponent(fmt)}" style="text-decoration:none;" data-action="stop">↓ ${fmt.toUpperCase()}</a>
