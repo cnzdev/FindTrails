@@ -2285,6 +2285,52 @@ function _libraryTrailById(id) {
   return (state.trails || []).find((x) => Number(x.id) === Number(id)) || null;
 }
 
+function friendlySourceLabel(source) {
+  const raw = String(source || "").trim();
+  if (!raw) return "Unknown";
+  const key = raw.toLowerCase();
+  if (key.startsWith("device:")) {
+    const dev = raw.slice(7).trim();
+    return dev ? `Device (${dev})` : "GPS Device";
+  }
+  const map = {
+    planned_trip: "Built Route",
+    connector: "Route Connector",
+    edited: "Edited GPX",
+    drawn: "Custom Route",
+    created: "Custom Route",
+    custom: "Custom Route",
+    pin: "Saved Pin",
+    osm: "OpenStreetMap",
+    osm_park: "OpenStreetMap",
+    osm_explore: "OpenStreetMap",
+    overpass: "OpenStreetMap",
+    usfs_trails: "US Forest Service",
+    usgs_trails: "USGS National Map",
+    nps_trails: "National Park Service",
+    blm_trails: "BLM Trails",
+    ridewithgps: "RideWithGPS",
+    caltopo: "CalTopo",
+    strava: "Strava",
+    strava_route: "Strava Route",
+    strava_segment: "Strava Segment",
+    strava_activity: "Strava Activity",
+    device_garmin: "Garmin Device",
+    device: "GPS Device",
+    import: "Imported File",
+    upload: "Imported File",
+    file: "Imported File",
+    local: "Imported File",
+    url_import: "URL Import",
+    waymarked: "Waymarked Trails",
+    wikiloc: "Wikiloc",
+    hikingproject: "Hiking Project",
+    mtbproject: "MTB Project",
+  };
+  if (map[key]) return map[key];
+  return raw.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
 function showTrailPopup(featureProps, lngLat) {
   // Slim geo props carry id/name/device only; merge the full list row
   // (country/state/distance/difficulty/activities/start/...) over them.
@@ -2304,7 +2350,7 @@ function showTrailPopup(featureProps, lngLat) {
     <div class="popup-stats">
       Distance: <b>${fmtDistWithType(props.distance_km, rt)}</b><br/>
       Elev Gain: <b>${props.elevation_gain_m > 0 ? "↗ " + fmtElev(props.elevation_gain_m) : "—"}</b>${popupDiffHtml ? ` • Difficulty: ${popupDiffHtml}` : ""}<br/>
-      Source: ${escapeHtml(props.source)}${props.gpx_date ? ` (GPX date: ${escapeHtml(props.gpx_date)})` : ""}
+      Source: ${escapeHtml(friendlySourceLabel(props.source))}${props.gpx_date ? ` (GPX date: ${escapeHtml(props.gpx_date)})` : ""}
     </div>
     <div class="popup-actions">
       <button class="btn btn-sm btn-primary" data-action="zoom-trail" data-id="${Number(props.id)}">Zoom Route</button>
