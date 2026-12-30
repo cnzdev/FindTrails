@@ -13851,6 +13851,16 @@ if (_toggleImportBtn) {
     _toggleImportBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
   });
 }
+const _toggleFiltersBtn = document.getElementById("btn-toggle-filters-box");
+if (_toggleFiltersBtn) {
+  _toggleFiltersBtn.addEventListener("click", () => {
+    const body = document.getElementById("filters-subwindow-body");
+    if (!body) return;
+    const collapsed = body.classList.toggle("hidden");
+    _toggleFiltersBtn.textContent = collapsed ? "▸" : "▾";
+    _toggleFiltersBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  });
+}
 document.getElementById("btn-close-device-sync").addEventListener("click", () => {
   document.getElementById("device-sync-modal").classList.add("hidden");
 });

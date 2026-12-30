@@ -97,11 +97,14 @@
           </div>
         </div>
 
-        <div class="filters">
+        <div class="filters" id="filters-subwindow">
           <div class="filters-subwindow-header">
             <span class="import-subwindow-title">FILTERS</span>
+            <div class="import-subwindow-actions">
+              <button class="btn btn-sm btn-ghost" id="btn-toggle-filters-box" aria-label="Collapse or expand library filters" aria-expanded="false" type="button" title="Collapse or expand library filters">▸</button>
+            </div>
           </div>
-          <div class="filters-subwindow-body">
+          <div class="filters-subwindow-body hidden" id="filters-subwindow-body">
             <input type="search" id="lib-search" aria-label="Filter library by name or place" placeholder="Filter library by name or place..." />
             <div class="filter-row">
               <select id="filter-country" aria-label="Filter by country">
