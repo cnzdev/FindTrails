@@ -9838,7 +9838,7 @@ if (_btnSendTempLink) {
     if (!chosen.length) return;
     _runSendAction("btn-send-temp-link", "Preparing link…", async () => {
       try {
-        const fmt = getSelectedExportFormat();
+        const fmt = preferredExportFmt();
         const payload = chosen.length === 1
           ? { kind: "trail", trail_id: chosen[0].id, fmt }
           : { kind: "trails", trail_ids: chosen.map((t) => t.id), fmt };
