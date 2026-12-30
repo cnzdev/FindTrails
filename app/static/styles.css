@@ -2951,9 +2951,14 @@ input:focus, select:focus {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 4px 6px;
-  padding: 7px 10px;
+  padding: 4px 10px;
   background: rgba(30, 41, 52, 0.6);
   border-bottom: 1px solid rgba(42, 54, 66, 0.7);
+}
+#btn-toggle-import-box {
+  min-height: 20px;
+  padding: 1px 6px !important;
+  line-height: 1;
 }
 .import-subwindow-title {
   font-size: 11.5px;
