@@ -352,6 +352,10 @@ body {
   grid-template-columns: 1fr 1fr;
   gap: 6px;
 }
+.filter-row select {
+  padding: 4px 8px;
+  font-size: 11.5px;
+}
 
 input[type="text"],
 input[type="search"],
