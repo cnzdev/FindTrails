@@ -2352,8 +2352,8 @@ function _saveTrailInspectorPos(pos) {
   } catch {}
 }
 
-function _positionTrailInspector() {
-  const el = document.getElementById("map-trail-inspector");
+function _positionTrailInspector(elId = "map-trail-inspector", topRightIds = ["sat-date-badge", "weather-card"]) {
+  const el = document.getElementById(elId);
   const wrap = el?.parentElement;
   if (!el || !wrap || el.classList.contains("hidden")) return;
   if (_trailInspectorSavedPos) {
@@ -2371,10 +2371,10 @@ function _positionTrailInspector() {
   }
   el.classList.remove("user-moved");
   el.style.left = "";
-  // Stack cleanly below whatever is currently visible in the top-right (sat-date-badge / weather-card).
+  // Stack cleanly below whatever is currently visible in the top-right.
   let topPx = 12;
   const wrapRect = wrap.getBoundingClientRect();
-  for (const id of ["sat-date-badge", "weather-card"]) {
+  for (const id of topRightIds) {
     const other = document.getElementById(id);
     if (other && !other.classList.contains("hidden")) {
       const r = other.getBoundingClientRect();
@@ -2384,8 +2384,8 @@ function _positionTrailInspector() {
   el.style.top = `${topPx}px`;
 }
 
-(function _initTrailInspectorDrag() {
-  const el = document.getElementById("map-trail-inspector");
+function _initDraggableTrailInspector(elId, topRightIds) {
+  const el = document.getElementById(elId);
   const wrap = el?.parentElement;
   if (!el || !wrap) return;
   let drag = null;
@@ -2412,7 +2412,11 @@ function _positionTrailInspector() {
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onEnd);
     window.removeEventListener("pointercancel", onEnd);
-    if (movedPos) _saveTrailInspectorPos(movedPos);
+    if (movedPos) {
+      _saveTrailInspectorPos(movedPos);
+      _positionTrailInspector("map-trail-inspector", ["sat-date-badge", "weather-card"]);
+      _positionTrailInspector("explore-trail-inspector", ["explore-sat-date-badge", "explore-weather-card"]);
+    }
   };
   el.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
@@ -2437,14 +2441,65 @@ function _positionTrailInspector() {
   el.addEventListener("dblclick", (e) => {
     if (!e.target.closest(".map-trail-inspector-header") || e.target.closest("button, a")) return;
     _saveTrailInspectorPos(null);
-    _positionTrailInspector();
+    _positionTrailInspector("map-trail-inspector", ["sat-date-badge", "weather-card"]);
+    _positionTrailInspector("explore-trail-inspector", ["explore-sat-date-badge", "explore-weather-card"]);
   });
   if (typeof ResizeObserver !== "undefined") {
     new ResizeObserver(() => {
-      if (!drag) _positionTrailInspector();
+      if (!drag) _positionTrailInspector(elId, topRightIds);
     }).observe(wrap);
   }
-})();
+}
+
+_initDraggableTrailInspector("map-trail-inspector", ["sat-date-badge", "weather-card"]);
+_initDraggableTrailInspector("explore-trail-inspector", ["explore-sat-date-badge", "explore-weather-card"]);
+
+function closeExploreTrailInspector() {
+  const el = document.getElementById("explore-trail-inspector");
+  if (el) {
+    el.classList.add("hidden");
+    el.innerHTML = "";
+  }
+}
+
+function openExploreTrailInspector(p, key, badgeHtml, onClose) {
+  const el = document.getElementById("explore-trail-inspector");
+  if (!el) return null;
+  const html = `
+    <div class="map-trail-inspector-header" title="Drag to move (double-click to reset to top-right)">
+      <div class="popup-title">${badgeHtml}${escapeHtml(p.name)} ${activityIconsHtml(p.activities, p.name)}</div>
+      <button type="button" class="btn btn-sm btn-ghost map-trail-inspector-close" id="btn-close-explore-trail-inspector" aria-label="Close trail details" title="Close">✕</button>
+    </div>
+    <div class="popup-loc">${escapeHtml(p.source_label)} • ${escapeHtml(p.state)}, ${escapeHtml(p.country)}</div>
+    <div class="popup-stats">
+      Distance: <b>${fmtDist(p.distance_km)}</b> (${escapeHtml(p.route_type)})${p.difficulty ? ` • Difficulty: ${difficultyBadgeHtml(p.difficulty)}` : ""}<br/>
+      ${p.already_downloaded ? '<span class="status-tag tag-saved">Already in Library</span>' : '<span class="status-tag tag-new">Available</span>'}
+    </div>
+    <div class="popup-actions">
+      ${
+        p.already_downloaded
+          ? `<button class="btn btn-sm" disabled title="Already in My Trails" data-save-key="${escapeHtml(key)}">✓ In My Trails</button>`
+          : `<button class="btn btn-sm btn-primary" data-save-key="${escapeHtml(key)}" data-action="download-explore" data-key="${escapeHtml(key)}">+ Add to My Trails</button>`
+      }
+      <button class="btn btn-sm" data-action="preview-explore" data-key="${escapeHtml(key)}">🗺 Elev</button>
+      <a class="btn btn-sm" href="${drivingDirectionsUrl(p.start_lat, p.start_lon)}" target="_blank" rel="noopener" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
+      ${globeButtonHtml(p.name, p.state, p.activities)}
+    </div>
+  `;
+  el.innerHTML = html;
+  el.dataset.exploreKey = String(key || "");
+  el.classList.remove("hidden");
+  _positionTrailInspector("explore-trail-inspector", ["explore-sat-date-badge", "explore-weather-card"]);
+  let closed = false;
+  const closeNow = (notify = false) => {
+    if (closed) return;
+    closed = true;
+    closeExploreTrailInspector();
+    if (notify && typeof onClose === "function") onClose();
+  };
+  el.querySelector("#btn-close-explore-trail-inspector")?.addEventListener("click", () => closeNow(true));
+  return { remove: () => closeNow(false) };
+}
 
 function closeTrailInspector() {
   const el = document.getElementById("map-trail-inspector");
@@ -7064,29 +7119,7 @@ window.focusExploreTrail = (key) => {
     const badgeHtml = num
       ? `<span style="display:inline-block;background:${col};color:${pillTextColor(col)};border-radius:10px;padding:0 6px;font-size:11px;font-weight:700;margin-right:5px;">#${num}</span>`
       : "";
-    exploreFocusPopup = new maplibregl.Popup({ maxWidth: "330px", closeOnClick: false })
-      .setLngLat([mid[0], mid[1]])
-      .setHTML(
-        `
-        <div class="popup-title">${badgeHtml}${escapeHtml(p.name)} ${activityIconsHtml(p.activities, p.name)}</div>
-        <div class="popup-loc">${escapeHtml(p.source_label)} • ${escapeHtml(p.state)}, ${escapeHtml(p.country)}</div>
-        <div class="popup-stats">
-          Distance: <b>${fmtDist(p.distance_km)}</b> (${escapeHtml(p.route_type)})${p.difficulty ? `<br/>Difficulty: ${difficultyBadgeHtml(p.difficulty)}` : ""}<br/>
-          ${p.already_downloaded ? '<span class="status-tag tag-saved">Already in Library</span>' : '<span class="status-tag tag-new">Available</span>'}
-        </div>
-        <div class="popup-actions">
-          ${
-            p.already_downloaded
-              ? `<button class="btn btn-sm" disabled title="Already in My Trails" data-save-key="${escapeHtml(key)}">✓ In My Trails</button>`
-              : `<button class="btn btn-sm btn-primary" data-save-key="${escapeHtml(key)}" data-action="download-explore" data-key="${escapeHtml(key)}">+ Add to My Trails</button>`
-          }
-          <button class="btn btn-sm" data-action="preview-explore" data-key="${escapeHtml(key)}">🗺 Elev</button>
-          <a class="btn btn-sm" href="${drivingDirectionsUrl(p.start_lat, p.start_lon)}" target="_blank" rel="noopener" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
-        </div>
-      `
-      )
-      .addTo(exploreMap);
-    exploreFocusPopup.on("close", () => {
+    exploreFocusPopup = openExploreTrailInspector(p, key, badgeHtml, () => {
       if (exploreFocusedKey === key) {
         exploreFocusedKey = null;
         closeExploreElevationDrawer();
@@ -8339,30 +8372,7 @@ function ensureExploreMap() {
       const badgeHtml = p._num
         ? `<span style="display:inline-block;background:${badgeColor};color:${pillTextColor(badgeColor)};border-radius:10px;padding:0 6px;font-size:11px;font-weight:700;margin-right:5px;">#${p._num}</span>`
         : "";
-      exploreFocusPopup = new maplibregl.Popup({ maxWidth: "330px" })
-        .setLngLat(lngLat)
-        .setHTML(
-          `
-          <div class="popup-title">${badgeHtml}${escapeHtml(p.name)} ${activityIconsHtml(p.activities, p.name)}</div>
-          <div class="popup-loc">${escapeHtml(p.source_label)} • ${escapeHtml(p.state)}, ${escapeHtml(p.country)}</div>
-          <div class="popup-stats">
-            Distance: <b>${fmtDist(p.distance_km)}</b> (${escapeHtml(p.route_type)})${p.difficulty ? `<br/>Difficulty: ${difficultyBadgeHtml(p.difficulty)}` : ""}<br/>
-            ${p.already_downloaded ? '<span class="status-tag tag-saved">Already in Library</span>' : '<span class="status-tag tag-new">Available</span>'}
-          </div>
-          <div class="popup-actions">
-            ${
-              p.already_downloaded
-                ? `<button class="btn btn-sm" disabled title="Already in My Trails" data-save-key="${escapeHtml(key)}">✓ In My Trails</button>`
-                : `<button class="btn btn-sm btn-primary" data-save-key="${escapeHtml(key)}" data-action="download-explore" data-key="${escapeHtml(key)}">+ Add to My Trails</button>`
-            }
-            <button class="btn btn-sm" data-action="preview-explore" data-key="${escapeHtml(key)}">🗺 Elev</button>
-            <a class="btn btn-sm" href="${drivingDirectionsUrl(p.start_lat, p.start_lon)}" target="_blank" rel="noopener" style="text-decoration:none;">${STEERING_WHEEL_SVG} Drive</a>
-            ${globeButtonHtml(p.name, p.state, p.activities)}
-          </div>
-        `
-        )
-        .addTo(exploreMap);
-      exploreFocusPopup.on("close", () => {
+      exploreFocusPopup = openExploreTrailInspector(p, key, badgeHtml, () => {
         if (exploreFocusedKey === key) {
           exploreFocusedKey = null;
           renderExploreLayer();
